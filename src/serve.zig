@@ -32,6 +32,8 @@ const PublicAgent = struct {
     group: []const u8,
     summary: []const u8,
     status: Status,
+    /// Whether it runs a shell command, also one in the background.
+    shell: bool,
     /// The only one that aim supports so far.
     program: []const u8 = "Claude Code",
     /// Continues the session. Only works in its folder.
@@ -468,6 +470,7 @@ fn agentsJson(ctx: Ctx, arena: std.mem.Allocator) ![]const u8 {
             .group = a.group,
             .summary = a.summary,
             .status = a.status,
+            .shell = a.status != .ended and (util.runsCommand(ctx, arena, a.pid, a.pid_start) orelse false),
             .resume_command = if (try background.exists(ctx, arena, a.job))
                 try std.fmt.allocPrint(arena, "claude attach {s}", .{a.job})
             else

@@ -15,7 +15,7 @@ pub fn interrupts(ctx: Ctx, arena: Allocator, db: Db, a: Agent) !bool {
     // The list can be a second old.
     const latest = try db.get(arena, a.id) orelse return true;
     if (latest.status != .idle or latest.tasks > 0) return true;
-    return util.runsCommand(ctx, arena, latest.pid, latest.pid_start);
+    return util.runsCommand(ctx, arena, latest.pid, latest.pid_start) orelse true;
 }
 
 /// Returns false if Claude Code could not stop an agent in the background.

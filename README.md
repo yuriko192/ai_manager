@@ -218,10 +218,11 @@ Status 401 means `wrong time` or `not a paired device`. The second one also appe
 This returns the agents, newest first:
 
 ```json
-{"agents":[{"id":"…","title":"Fix login timeout","group":"login","summary":"Token expiry check is wrong","status":"working","program":"Claude Code","resume_command":"claude --resume …","folder":"~/shop","controllable":true,"created":1798020000,"updated":1798020600}]}
+{"agents":[{"id":"…","title":"Fix login timeout","group":"login","summary":"Token expiry check is wrong","status":"working","shell":true,"program":"Claude Code","resume_command":"claude --resume …","folder":"~/shop","controllable":true,"created":1798020000,"updated":1798020600}]}
 ```
 
 - `status` is `starting`, `working`, `needs_input`, `idle` or `ended`.
+- `shell` is true while the agent runs a shell command, also one in the background. An idle agent can have one.
 - `id` is the session ID of Claude Code. `resume_command` continues the session, and only works in its `folder`. For an agent in the background it is `claude attach …`.
 - `controllable` is true for an agent in tmux. The screen and input addresses only work for those.
 - `created` and `updated` are in seconds since 1970.

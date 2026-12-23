@@ -81,13 +81,13 @@ pub fn alive(ctx: Ctx, arena: std.mem.Allocator, pid: i64, start: i64) bool {
     return p.start == start;
 }
 
-/// Whether the agent with this process runs a command, also one in the background. True
+/// Whether the agent with this process runs a command, also one in the background. Null
 /// if that is unknown. Claude Code starts each command in a session of its own, unlike
 /// helpers such as MCP servers, which run as long as the agent does.
-pub fn runsCommand(ctx: Ctx, arena: std.mem.Allocator, pid: i64, start: i64) bool {
-    const agent = proc(ctx, arena, pid) orelse return true;
-    if (agent.start != start) return true;
-    for (process.pids(ctx, arena) catch return true) |child| {
+pub fn runsCommand(ctx: Ctx, arena: std.mem.Allocator, pid: i64, start: i64) ?bool {
+    const agent = proc(ctx, arena, pid) orelse return null;
+    if (agent.start != start) return null;
+    for (process.pids(ctx, arena) catch return null) |child| {
         const p = proc(ctx, arena, child) orelse continue;
         if (p.ppid == pid and p.session != agent.session and !process.isHelper(ctx, arena, child)) return true;
     }
