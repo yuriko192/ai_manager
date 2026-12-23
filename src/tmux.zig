@@ -153,17 +153,22 @@ const selected = "noreverse bold";
 /// that of `status-style`.
 const button = "bold fg=terminal";
 
+/// The line after a tab, except the last one. Sessions that are not aim's have no tab and can come after the last tab, so
+/// this compares the session with the last one that has a tab. The padding gives all ids the same length.
+const session_line = "#{?#{==:#{p8:session_id},#{=-8:#{S/i:#{?#{!=:#{@aim_title},},#{p8:session_id},}}}},,│}";
+const window_line = "#{?loop_last_flag,,│}";
+
 /// The status line of aim's sessions: Back, a tab for each of aim's sessions, the button for
 /// all agents, the windows if the user made more, and the user's own right side if there is space.
 const status_line =
     "#[align=left range=left " ++ button ++ "] < Back #[norange default]" ++
     "#[list=on]#[list=left-marker]<#[list=right-marker]>#[list=on]" ++
     // Oldest first, so that tabs keep their place. Only aim's sessions have a title.
-    "#{S/i:#{?#{!=:#{@aim_title},},#[range=session|#{session_id}] #{=/20/…:@aim_title} #[norange default]│,}," ++
-    "#[range=session|#{session_id} list=focus " ++ selected ++ "] " ++ scrolling_title ++ " #[norange list=on default]│}" ++
+    "#{S/i:#{?#{!=:#{@aim_title},},#[range=session|#{session_id}] #{=/20/…:@aim_title} #[norange default]" ++ session_line ++ ",}," ++
+    "#[range=session|#{session_id} list=focus " ++ selected ++ "] " ++ scrolling_title ++ " #[norange list=on default]" ++ session_line ++ "}" ++
     "#[nolist align=right range=user|" ++ all_button ++ " " ++ button ++ "] All ▾ #[norange default]" ++
-    "#{?#{e|>|:#{session_windows},1},#{W:#[range=window|#{window_index}] #{window_index}:#{q/h:window_name} #[norange default]│," ++
-    "#[range=window|#{window_index} " ++ selected ++ "] #{window_index}:#{q/h:window_name} #[norange default]│},}" ++
+    "#{?#{e|>|:#{session_windows},1},#{W:#[range=window|#{window_index}] #{window_index}:#{q/h:window_name} #[norange default]" ++ window_line ++ "," ++
+    "#[range=window|#{window_index} " ++ selected ++ "] #{window_index}:#{q/h:window_name} #[norange default]" ++ window_line ++ "},}" ++
     "#{?#{e|<|:#{client_width},100},,#{T;=/#{status-right-length}:status-right}}";
 
 pub const Shown = struct { title: []const u8, working: bool };
