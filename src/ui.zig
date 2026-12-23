@@ -21,7 +21,7 @@ const Event = union(enum) {
 };
 const Loop = vaxis.Loop(Event);
 
-const Action = enum { search, open, new, regroup, stop, stop_idle, quit, confirm, cancel, folder_text, folder_up };
+const Action = enum { search, active, inactive, open, new, regroup, stop, stop_idle, quit, confirm, cancel, folder_text, folder_up };
 
 /// What a mouse press on a part of the screen does.
 const Hit = struct {
@@ -34,7 +34,7 @@ const Hit = struct {
 
 const Row = union(enum) { group: usize, agent: usize };
 
-const Group = struct { name: []const u8, members: std.ArrayList(usize), live: usize, waiting: usize };
+const Group = struct { name: []const u8, members: std.ArrayList(usize), waiting: usize };
 
 const Dialog = enum { none, stop, remove, fork, regroup, new };
 
@@ -119,6 +119,11 @@ const App = struct {
     agents: []Agent = &.{},
     groups: []Group = &.{},
     rows: []Row = &.{},
+    /// True while the list shows the agents that have ended, and not the others.
+    inactive: bool = false,
+    /// How many agents each of the two lists has. While searching, only the matches.
+    active_count: usize = 0,
+    inactive_count: usize = 0,
     preview_text: []const u8 = "",
     preview_back: usize = 0,
 
@@ -201,6 +206,8 @@ const App = struct {
 
         app.next = null;
         try app.reload();
+        // An agent that was just started or resumed can be anywhere in the list.
+        try app.select(app.selected);
         while (true) {
             var event = try loop.nextEvent();
             var redraw = false;
@@ -254,26 +261,27 @@ const App = struct {
         app.refreshPreview();
     }
 
-    /// Builds the visible rows from the search text and collapsed groups.
+    /// Builds the visible rows from the chosen list, the search text and collapsed groups.
     fn filter(app: *App) !void {
         const arena = app.data.allocator();
         const query = try app.search.toOwnedContents(arena);
         var groups: std.ArrayList(Group) = .empty;
+        app.active_count = 0;
+        app.inactive_count = 0;
         for (app.agents, 0..) |a, i| {
             if (!matches(a, query)) continue;
-            const name = if (a.group.len > 0) a.group else "ungrouped";
+            const ended = a.status == .ended;
+            if (ended) app.inactive_count += 1 else app.active_count += 1;
+            if (ended != app.inactive) continue;
+            const name = groupName(a);
             const g = for (groups.items) |*g| {
                 if (std.mem.eql(u8, g.name, name)) break g;
             } else blk: {
-                try groups.append(arena, .{ .name = name, .members = .empty, .live = 0, .waiting = 0 });
+                try groups.append(arena, .{ .name = name, .members = .empty, .waiting = 0 });
                 break :blk &groups.items[groups.items.len - 1];
             };
-            // Agents that still run come first.
-            if (a.status != .ended) {
-                try g.members.insert(arena, g.live, i);
-                g.live += 1;
-                if (a.status == .needs_input) g.waiting += 1;
-            } else try g.members.append(arena, i);
+            try g.members.append(arena, i);
+            if (a.status == .needs_input) g.waiting += 1;
         }
         var rows: std.ArrayList(Row) = .empty;
         for (groups.items, 0..) |g, gi| {
@@ -295,6 +303,10 @@ const App = struct {
         const fallback = if (app.selected_key.items.len == 0 or query.len > 0) 1 else app.selected;
         app.selected = @min(fallback, app.rows.len -| 1);
         try app.rememberSelection();
+    }
+
+    fn groupName(a: Agent) []const u8 {
+        return if (a.group.len > 0) a.group else "ungrouped";
     }
 
     fn matches(a: Agent, query: []const u8) bool {
@@ -409,6 +421,7 @@ const App = struct {
         if (key.matches(Key.tab, .{})) return app.toggleGroup();
         if (key.matches(Key.enter, .{})) return app.act(.open);
         if (key.matches('s', .{}) or key.matches('/', .{})) return app.act(.search);
+        if (key.matches('i', .{})) return app.act(if (app.inactive) .active else .inactive);
         if (key.matches('n', .{})) return app.act(.new);
         if (key.matches('r', .{})) return app.act(.regroup);
         if (key.matches('x', .{})) return app.act(.stop);
@@ -587,7 +600,7 @@ const App = struct {
         if (app.rows.len == 0) return;
         const name = switch (app.rows[app.selected]) {
             .group => |g| app.groups[g].name,
-            .agent => |i| if (app.agents[i].group.len > 0) app.agents[i].group else "ungrouped",
+            .agent => |i| groupName(app.agents[i]),
         };
         if (app.collapsed.fetchRemove(name)) |kv| {
             gpa.free(kv.key);
@@ -615,6 +628,8 @@ const App = struct {
                 app.search_open = true;
                 app.searching = true;
             },
+            .active => try app.showList(false),
+            .inactive => try app.showList(true),
             .cancel => app.dialog = .none,
             .open => {
                 const a = app.current() orelse return app.toggleGroup();
@@ -688,6 +703,17 @@ const App = struct {
         }
     }
 
+    /// Switches between the agents that have ended and the others.
+    fn showList(app: *App, inactive: bool) !void {
+        if (app.inactive == inactive) return;
+        app.inactive = inactive;
+        app.selected_key.clearRetainingCapacity();
+        app.scroll = 0;
+        app.preview_back = 0;
+        try app.filter();
+        app.refreshPreview();
+    }
+
     fn regroup(app: *App) !void {
         const arena = app.data.allocator();
         const name = try util.clean(arena, try app.name.toOwnedContents(arena), 40);
@@ -695,7 +721,11 @@ const App = struct {
         if (app.current()) |a| {
             try app.db.setGroup(a.id, name, true);
         } else if (app.currentGroup()) |g| {
-            for (g.members.items) |i| try app.db.setGroup(app.agents[i].id, name, true);
+            // Also those in the other list, so that the group stays together.
+            const query = try app.search.toOwnedContents(arena);
+            for (app.agents) |a| {
+                if (std.mem.eql(u8, groupName(a), g.name) and matches(a, query)) try app.db.setGroup(a.id, name, true);
+            }
             app.selected_key.clearRetainingCapacity();
             try app.selected_key.appendSlice(app.ctx.gpa, name);
         }
@@ -708,7 +738,7 @@ const App = struct {
 
     fn stop(app: *App, a: Agent) !void {
         if (!try lifecycle.stop(app.ctx, app.data.allocator(), app.db, a)) return app.say("Claude Code could not stop this agent.", .{});
-        app.say("Stopped. Open it again to resume the conversation.", .{});
+        app.say("Stopped. To resume the conversation, open it from the inactive agents (i).", .{});
         try app.reload();
     }
 
@@ -719,7 +749,7 @@ const App = struct {
         if (r.failed > 0) {
             app.say("Stopped idle agents: {d}. Could not stop: {d}.", .{ r.stopped, r.failed });
         } else if (r.stopped > 0) {
-            app.say("Stopped idle agents: {d}. Open one again to resume its conversation.", .{r.stopped});
+            app.say("Stopped idle agents: {d}. To resume one, open it from the inactive agents (i).", .{r.stopped});
         } else app.say("There are no idle agents to stop.", .{});
         try app.reload();
     }
@@ -736,6 +766,7 @@ const App = struct {
             .ok => |ok| ok,
             .failed => |why| return app.say("{s}", .{why}),
         };
+        app.inactive = false;
         app.selected_key.clearRetainingCapacity();
         try app.selected_key.appendSlice(app.ctx.gpa, started.id);
         try app.enter(try std.fmt.allocPrint(arena, "={s}:", .{started.session}), started.session);
@@ -766,6 +797,7 @@ const App = struct {
         const r = try tmux.run(ctx, arena, &.{ "switch-client", "-t", target });
         if (!r.ok) app.say("tmux: {s}", .{r.err});
         try app.reload();
+        try app.select(app.selected);
     }
 
     // ---- drawing ----
@@ -808,6 +840,7 @@ const App = struct {
         app.split = std.math.clamp(win.width * 2 / 5, 30, 70);
         const list = win.child(.{ .y_off = top, .width = app.split, .height = body, .border = .{ .where = .all, .style = dim } });
         try app.drawList(list);
+        try app.drawListNames(win.child(.{ .x_off = 2, .y_off = top, .width = app.split - 3, .height = 1 }));
         const side = win.child(.{ .x_off = app.split, .y_off = top, .height = body, .border = .{ .where = .all, .style = dim } });
         try app.drawDetails(side);
 
@@ -819,8 +852,12 @@ const App = struct {
                 "^j/^k change section   type a path   Enter start   Esc cancel"
         else if (app.searching)
             "type to filter   Enter keep matches   Esc clear   ↑↓ select"
+        else if (app.search_open)
+            "Esc clear search   s edit search   i active or inactive agents   j/k move   h/l fold, unfold or open"
+        else if (app.inactive)
+            "i active agents   j/k move   h/l fold, unfold or open   g/G top, bottom   ^d/^u half page"
         else
-            "j/k move   h/l fold, unfold or open   g/G top, bottom   ^d/^u half page   s search";
+            "i inactive agents   j/k move   h/l fold, unfold or open   g/G top, bottom   ^d/^u half page";
         if (app.message.items.len > 0) {
             _ = text(win, win.height - 1, 1, app.message.items, .{ .fg = .{ .index = 3 } });
         } else _ = text(win, win.height - 1, 1, hint, dim);
@@ -828,12 +865,32 @@ const App = struct {
         if (app.dialog != .none) try app.drawDialog(win);
     }
 
+    /// The names of the two lists, in the border above the visible one.
+    fn drawListNames(app: *App, win: vaxis.Window) !void {
+        const arena = app.frame.allocator();
+        const on: vaxis.Style = .{ .fg = accent, .bold = true };
+        const active = try std.fmt.allocPrint(arena, " Active {d} ", .{app.active_count});
+        const inactive = try std.fmt.allocPrint(arena, " Inactive {d} ", .{app.inactive_count});
+        const w = win.gwidth(active);
+        _ = text(win, 0, 0, active, if (app.inactive) dim else on);
+        _ = text(win, 0, w, inactive, if (app.inactive) on else dim);
+        try app.hit(win.child(.{ .width = w }), .{ .action = .active });
+        try app.hit(win.child(.{ .x_off = w, .width = win.gwidth(inactive) }), .{ .action = .inactive });
+    }
+
     fn drawList(app: *App, win: vaxis.Window) !void {
         const arena = app.frame.allocator();
         app.list_height = @max(win.height, 1);
         app.scroll = @min(app.scroll, app.rows.len -| app.list_height);
         if (app.rows.len == 0) {
-            const empty = if (app.agents.len == 0) "No agents yet. Press n to start one." else "No agents match your search.";
+            const empty = if (app.agents.len == 0)
+                "No agents yet. Press n to start one."
+            else if (app.search.buf.realLength() > 0)
+                if (app.inactive) "No inactive agents match your search." else "No active agents match your search."
+            else if (app.inactive)
+                "No inactive agents."
+            else
+                "No active agents. Press n to start one, or i to see the inactive ones.";
             _ = win.print(&.{.{ .text = empty, .style = dim }}, .{ .wrap = .word });
             return;
         }
@@ -851,10 +908,13 @@ const App = struct {
                     const folded = app.isFolded(g.name);
                     const col = text(line, 0, 0, if (folded) "▸ " else "▾ ", .{ .fg = accent, .reverse = on });
                     const after = text(line, 0, col, g.name, .{ .fg = accent, .bold = true, .reverse = on });
-                    const count = if (g.waiting > 0)
-                        try std.fmt.allocPrint(arena, "  {d}/{d} running, {d} waiting", .{ g.live, g.members.items.len, g.waiting })
+                    const n = g.members.items.len;
+                    const count = if (app.inactive)
+                        try std.fmt.allocPrint(arena, "  {d} ended", .{n})
+                    else if (g.waiting > 0)
+                        try std.fmt.allocPrint(arena, "  {d} running, {d} waiting", .{ n, g.waiting })
                     else
-                        try std.fmt.allocPrint(arena, "  {d}/{d} running", .{ g.live, g.members.items.len });
+                        try std.fmt.allocPrint(arena, "  {d} running", .{n});
                     _ = text(line, 0, after, count, .{ .dim = !on, .reverse = on });
                 },
                 .agent => |ai| {
