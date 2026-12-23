@@ -1,6 +1,7 @@
 //! Picking a folder: resolving a typed path and browsing subfolders.
 const std = @import("std");
 const util = @import("util.zig");
+const Regex = @import("regex.zig").Regex;
 const Ctx = util.Ctx;
 const Dir = std.Io.Dir;
 
@@ -96,6 +97,16 @@ pub const Browser = struct {
         if (at >= b.scroll + b.height) b.scroll = at + 1 - b.height;
     }
 
+    /// The closest match after `from`, or before it if `back`. Continues at the other end, and tries `from` last.
+    pub fn match(b: Browser, re: Regex, from: ?usize, back: bool) ?usize {
+        const n = b.names.len;
+        for (0..n) |step| {
+            const i = if (back) ((from orelse 0) + n - 1 - step) % n else ((if (from) |f| f + 1 else 0) + step) % n;
+            if (re.find(b.names[i]) != null) return i;
+        }
+        return null;
+    }
+
     /// The highlighted subfolder, or the listed folder itself.
     pub fn chosen(b: Browser, arena: std.mem.Allocator) ![]const u8 {
         const i = b.highlighted orelse return b.path;
@@ -143,4 +154,22 @@ pub fn list(ctx: Ctx, arena: std.mem.Allocator, path: []const u8, keep: ?[]const
 pub fn printable(name: []const u8) bool {
     for (name) |c| if (c < ' ' or c == 0x7f) return false;
     return std.unicode.utf8ValidateSlice(name);
+}
+
+test "searching wraps around in both directions" {
+    var b: Browser = .init(std.testing.allocator);
+    defer b.deinit();
+    b.names = &.{ "api", "docs", "api-old", "web" };
+    const re = (try Regex.compile(std.testing.allocator, "^api")).?;
+    defer re.deinit();
+    try std.testing.expectEqual(0, b.match(re, null, false));
+    try std.testing.expectEqual(2, b.match(re, 0, false));
+    try std.testing.expectEqual(0, b.match(re, 2, false));
+    try std.testing.expectEqual(2, b.match(re, 0, true));
+    try std.testing.expectEqual(2, b.match(re, null, true));
+    const web = (try Regex.compile(std.testing.allocator, "web")).?;
+    defer web.deinit();
+    try std.testing.expectEqual(3, b.match(web, 3, false));
+    b.names = &.{};
+    try std.testing.expectEqual(null, b.match(re, null, false));
 }

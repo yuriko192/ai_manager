@@ -63,6 +63,8 @@ Run `aim`.
 
 `aim` starts with the list of active agents. Those that have ended are inactive and have a list of their own: press `]` or click **Inactive** above the list. **All** shows both. Open one to resume its conversation, which makes it active again. An idle agent still runs, so it stays active. While you search, the numbers above the list show how many active and inactive agents match.
 
+When you start a new agent, press `/` in the list of folders to search it as in Neovim. The pattern is a regular expression, and ignores case unless it has a capital letter. `Enter` keeps the match and `Esc` goes back to where you were. Then `n` and `N` go to the next and previous match. `Ctrl+y` starts the agent in the highlighted folder, even while you type a pattern. `Enter` does the same when you are not typing one, and `Esc` closes the dialog.
+
 The mouse works too: click to select, double-click to open, scroll the list or the preview, and click the buttons.
 
 ### Start an agent from a shell

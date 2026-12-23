@@ -14,6 +14,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{.{ .name = "vaxis", .module = vaxis.module("vaxis") }},
     });
     mod.linkSystemLibrary("sqlite3", .{});
+    mod.addCSourceFile(.{ .file = b.path("src/regex.c") });
     // For the encrypted connections of the web server.
     mod.linkSystemLibrary("ssl", .{});
     mod.linkSystemLibrary("crypto", .{});

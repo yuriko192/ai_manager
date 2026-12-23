@@ -4,6 +4,7 @@ const ansi = @import("ansi.zig");
 const conversation = @import("conversation.zig");
 const db_mod = @import("db.zig");
 const folders = @import("folders.zig");
+const Regex = @import("regex.zig").Regex;
 const lifecycle = @import("lifecycle.zig");
 const camera = @import("platform.zig").camera;
 const settings = @import("settings.zig");
@@ -121,6 +122,7 @@ pub fn run(ctx: Ctx, db: Db, options: Options) !void {
         .name = .init(ctx.gpa),
         .folder = .init(ctx.gpa),
         .browser = .init(ctx.gpa),
+        .find = .init(ctx.gpa),
     };
     defer app.deinit();
     if (!settings.installed(ctx)) app.say("Hooks are not installed, so agents cannot report. Run: aim hooks install", .{});
@@ -175,6 +177,17 @@ const App = struct {
     browser: folders.Browser,
     /// True while keys go to the browser and not to the text.
     browsing: bool = false,
+    /// The pattern being typed to find a folder in the browser.
+    find: TextInput,
+    /// True while typed keys go to `find`.
+    finding: bool = false,
+    /// What was highlighted and the scroll position before typing, for when the search is canceled.
+    find_from: ?usize = null,
+    find_scroll: usize = 0,
+    /// The last pattern that was confirmed.
+    found: std.ArrayList(u8) = .empty,
+    /// The pattern that is typed, or else the last confirmed one. Null if there is none or it is not valid.
+    pattern: ?Regex = null,
     collapsed: std.StringHashMapUnmanaged(void) = .empty,
 
     selected: usize = 0,
@@ -216,6 +229,9 @@ const App = struct {
         app.name.deinit();
         app.folder.deinit();
         app.browser.deinit();
+        app.find.deinit();
+        app.found.deinit(gpa);
+        if (app.pattern) |re| re.deinit();
         var it = app.collapsed.keyIterator();
         while (it.next()) |k| gpa.free(k.*);
         app.collapsed.deinit(gpa);
@@ -454,6 +470,10 @@ const App = struct {
     fn onKey(app: *App, key: Key) !void {
         if (key.isModifier()) return;
         if (app.dialog != .none) {
+            if (app.dialog == .new) {
+                if (key.matches('y', .{ .ctrl = true })) return app.act(.confirm);
+                if (app.finding) return app.onFindKey(key);
+            }
             if (key.matches(Key.escape, .{}) or key.matches('c', .{ .ctrl = true })) return app.act(.cancel);
             if (app.dialog == .scan) return;
             if (key.matches(Key.enter, .{})) return app.act(.confirm);
@@ -569,6 +589,72 @@ const App = struct {
             try b.toggleHidden(app.ctx);
             return app.folderChanged();
         }
+        if (key.matches('/', .{})) {
+            app.find.clearRetainingCapacity();
+            app.finding = true;
+            app.find_from = b.highlighted;
+            app.find_scroll = b.scroll;
+            return app.setPattern("");
+        }
+        if (key.matches('n', .{})) return app.findNext(false);
+        if (key.matches('N', .{})) return app.findNext(true);
+    }
+
+    fn onFindKey(app: *App, key: Key) !void {
+        app.message.clearRetainingCapacity();
+        const empty = app.find.buf.realLength() == 0;
+        if (key.matches(Key.escape, .{}) or key.matches('c', .{ .ctrl = true }) or
+            (empty and key.matches(Key.backspace, .{}))) return app.cancelFind();
+        if (key.matches(Key.enter, .{})) {
+            // Without a pattern, this repeats the last one, as in Neovim.
+            if (try app.confirmFind() and empty and app.pattern != null) try app.findNext(false);
+            return;
+        }
+        try app.find.update(.{ .key_press = key });
+        try app.setPattern(try app.find.toOwnedContents(app.frame.allocator()));
+        const match = if (app.pattern) |re| app.browser.match(re, app.find_from, false) else null;
+        app.browser.scroll = app.find_scroll;
+        try app.highlightFolder(match orelse app.find_from);
+    }
+
+    fn setPattern(app: *App, pattern: []const u8) !void {
+        const re = if (pattern.len > 0) try Regex.compile(app.ctx.gpa, pattern) else null;
+        if (app.pattern) |old| old.deinit();
+        app.pattern = re;
+    }
+
+    /// Goes back to the folder and the pattern from before typing.
+    fn cancelFind(app: *App) !void {
+        app.finding = false;
+        try app.setPattern(app.found.items);
+        app.browser.scroll = app.find_scroll;
+        try app.highlightFolder(app.find_from);
+    }
+
+    /// Keeps the match and the pattern. Returns false, and cancels the search, if nothing matches.
+    fn confirmFind(app: *App) !bool {
+        const typed = try app.find.toOwnedContents(app.frame.allocator());
+        if (typed.len == 0) {
+            try app.cancelFind();
+            return true;
+        }
+        const valid = app.pattern != null;
+        if (valid and app.browser.match(app.pattern.?, app.find_from, false) != null) {
+            app.finding = false;
+            app.found.clearRetainingCapacity();
+            try app.found.appendSlice(app.ctx.gpa, typed);
+            return true;
+        }
+        try app.cancelFind();
+        app.say("{s}: {s}", .{ if (valid) "Pattern not found" else "This pattern is not valid", typed });
+        return false;
+    }
+
+    fn findNext(app: *App, back: bool) !void {
+        const re = app.pattern orelse return app.say("Press / to search first.", .{});
+        const i = app.browser.match(re, app.browser.highlighted, back) orelse
+            return app.say("Pattern not found: {s}", .{app.found.items});
+        try app.highlightFolder(i);
     }
 
     fn highlightFolder(app: *App, i: ?usize) !void {
@@ -595,6 +681,7 @@ const App = struct {
         // A third click must not count as another double click.
         app.last_folder_click = if (double) null else i;
         app.last_folder_click_ms = now;
+        if (app.finding) try app.cancelFind();
         app.message.clearRetainingCapacity();
         app.browsing = true;
         try app.highlightFolder(i);
@@ -748,11 +835,18 @@ const App = struct {
                 try app.browser.show(app.ctx, path, null);
                 try app.folderChanged();
                 app.browsing = true;
+                app.finding = false;
+                app.found.clearRetainingCapacity();
+                try app.setPattern("");
                 app.last_folder_click = null;
                 app.dialog = .new;
             },
-            .folder_text => app.browsing = false,
+            .folder_text => {
+                if (app.finding) try app.cancelFind();
+                app.browsing = false;
+            },
             .folder_up => {
+                if (app.finding) try app.cancelFind();
                 app.browsing = true;
                 app.last_folder_click = null;
                 try app.browser.up(app.ctx);
@@ -776,6 +870,8 @@ const App = struct {
             .copy_id => try app.copyId(),
             .stop_idle => try app.stopIdle(),
             .confirm => {
+                // Without a match, the highlighted folder is not the one that the user looked for.
+                if (dialog == .new and app.finding and !try app.confirmFind()) return;
                 app.dialog = .none;
                 switch (dialog) {
                     .none, .scan => {},
@@ -1023,10 +1119,12 @@ const App = struct {
 
         try app.drawButtons(win.child(.{ .y_off = win.height - 2, .height = 1 }));
         const hint = if (app.dialog == .new)
-            if (app.browsing)
-                "^j/^k change section   j/k select   l open   h go up   . hidden folders   Enter start"
+            if (app.finding)
+                "type a pattern   Enter keep match   Esc cancel search   ^y start"
+            else if (app.browsing)
+                "^j/^k change section   j/k select   l open   h go up   / search   n/N next, previous   . hidden folders   ^y or Enter start"
             else
-                "^j/^k change section   type a path   Enter start   Esc cancel"
+                "^j/^k change section   type a path   ^y or Enter start   Esc cancel"
         else if (app.searching)
             "type to filter   Enter keep matches   Esc clear   ↑↓ select"
         else if (app.search_open)
@@ -1262,7 +1360,15 @@ const App = struct {
         _ = text(parent, 0, text(parent, 0, 0, "↑ ..  " ++ open_folder_icon, .{ .fg = accent }), b.path, dim);
         try app.hit(parent, .{ .action = .folder_up });
 
-        const list = pane.child(.{ .y_off = 1 });
+        const prompt_height: u16 = if (app.finding or app.pattern != null) 1 else 0;
+        if (prompt_height > 0) {
+            const prompt = pane.child(.{ .y_off = pane.height - 1, .height = 1 });
+            const after = text(prompt, 0, 0, "/", .{ .fg = accent });
+            if (app.finding) {
+                app.find.draw(prompt.child(.{ .x_off = after }));
+            } else _ = text(prompt, 0, after, app.found.items, dim);
+        }
+        const list = pane.child(.{ .y_off = 1, .height = pane.height - 1 - prompt_height });
         b.height = @max(list.height, 1);
         b.scroll = @min(b.scroll, b.names.len -| b.height);
         if (b.names.len == 0) {
@@ -1279,7 +1385,17 @@ const App = struct {
             var icon_style = style;
             icon_style.fg = accent;
             const after = text(line, 0, 2, if (on_line) open_folder_icon else folder_icon, icon_style);
-            _ = text(line, 0, text(line, 0, after, b.names[i], style), "/", style);
+            const name = b.names[i];
+            var x = after;
+            if (if (app.pattern) |re| re.find(name) else null) |m| {
+                var match_style = style;
+                match_style.ul_style = .single;
+                if (!on_line) match_style.fg = .{ .index = 3 };
+                x = text(line, 0, x, name[0..m.start], style);
+                x = text(line, 0, x, name[m.start..m.end], match_style);
+                x = text(line, 0, x, name[m.end..], style);
+            } else x = text(line, 0, x, name, style);
+            _ = text(line, 0, x, "/", style);
             try app.hit(line, .{ .folder = i });
         }
 
