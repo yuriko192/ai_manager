@@ -1,6 +1,7 @@
 //! A web server, so that other devices can show and control the agents. All traffic is encrypted, and each request
 //! must be signed by a paired device.
 const std = @import("std");
+const folders = @import("folders.zig");
 const lifecycle = @import("lifecycle.zig");
 const pair = @import("pair.zig");
 const remote = @import("remote.zig");
@@ -206,8 +207,10 @@ fn respond(ctx: Ctx, arena: std.mem.Allocator, request: *std.http.Server.Request
     }
     const reads = method == .GET or method == .HEAD;
     if (std.mem.eql(u8, path, "/api/agents")) {
-        if (!reads) return failure(.method_not_allowed, "only GET is allowed");
-        return .{ .body = try agentsJson(ctx, arena) };
+        if (reads) return .{ .body = try agentsJson(ctx, arena) };
+        if (method != .POST) return failure(.method_not_allowed, "only GET and POST are allowed");
+        const input = parseInput(StartInput, arena, body) orelse return bad_input;
+        return startAgent(ctx, arena, input);
     }
     if (std.mem.eql(u8, path, "/api/agents/stop")) {
         if (method != .POST) return failure(.method_not_allowed, "only POST is allowed");
@@ -285,6 +288,32 @@ fn pairDevice(ctx: Ctx, arena: std.mem.Allocator, input: PairInput) !Reply {
     try ctx.io.randomSecure(&fresh);
     if (!try db.claimPairing(&code_hash, try pair.cleanName(arena, input.name), fresh, ctx.now())) return wrong_code;
     return .{ .body = try std.fmt.allocPrint(arena, "{{\"secret\":\"{x}\"}}", .{&fresh}) };
+}
+
+const StartInput = struct {
+    /// An absolute path. It may start with `~`.
+    folder: []const u8,
+};
+
+/// Starts a new agent in tmux.
+fn startAgent(ctx: Ctx, arena: std.mem.Allocator, input: StartInput) !Reply {
+    const typed = input.folder;
+    const absolute = std.mem.startsWith(u8, typed, "/") or std.mem.eql(u8, typed, "~") or std.mem.startsWith(u8, typed, "~/");
+    // A path ends at a zero byte, so the rest would be ignored.
+    if (!absolute or std.mem.indexOfScalar(u8, typed, 0) != null) return bad_input;
+    const folder = try folders.resolve(ctx, arena, typed);
+    if (!folders.isFolder(ctx, folder)) return failure(.not_found, "no such folder");
+    std.Io.Dir.cwd().access(ctx.io, folder, .{ .execute = true }) catch return failure(.not_found, "no such folder");
+
+    const db = try Db.open(try util.dbPath(arena, ctx.data_dir));
+    defer db.close();
+    switch (try lifecycle.start(ctx, arena, db, .{ .blank = .{ .folder = folder, .group = "" } })) {
+        .ok => |started| return .{ .body = try std.json.Stringify.valueAlloc(arena, .{ .id = started.id }, .{}) },
+        .failed => |why| {
+            std.log.err("cannot start an agent: {s}", .{why});
+            return failure(.internal_server_error, "cannot start");
+        },
+    }
 }
 
 /// Continues an ended agent in tmux. Does nothing if it is there already.

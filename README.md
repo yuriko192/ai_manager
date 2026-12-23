@@ -201,6 +201,10 @@ This returns the agents, newest first:
 - `created` and `updated` are in seconds since 1970.
 - `title` is empty for an agent that did not register, because its title is the start of its prompt. This list never contains prompts.
 
+### `POST /api/agents`
+
+This starts a new agent in tmux, in the folder that you send as `{"folder":"~/shop"}`. The path must start with `/` or `~`. The answer is the ID of the agent, as `{"id":"…"}`. If the folder does not exist or cannot be used, the answer is status 404. Do not repeat a request that got no answer, because it may have started an agent.
+
 ### `GET /api/agents/<id>/screen`
 
 This returns the terminal of the agent, with ANSI colors and up to 300 earlier lines, as `{"screen":"…","version":"…"}`. The version changes with the visible text.
