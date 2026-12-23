@@ -65,7 +65,7 @@ The mouse works too: click to select, double-click to open, scroll the list or t
 
 ### Start an agent from a shell
 
-`aim claude` starts Claude Code in the current folder, inside tmux, and takes the options of `claude`. Only agents in tmux can be opened from `aim` and controlled from other devices. To always use it, add this to your shell's configuration:
+`aim claude` starts Claude Code in the current folder, inside tmux, and takes the options of `claude`. Only agents in tmux can be opened from `aim` and controlled from other devices. To always use it, add this to your shell's configuration. `make install` reminds you if it is missing:
 
 ```sh
 alias claude='aim claude'

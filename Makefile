@@ -26,6 +26,7 @@ install:
 		scripts/aim.service > "$(DESTDIR)$(PREFIX)/share/systemd/user/aim.service"
 	systemctl --user daemon-reload
 	if systemctl --user --quiet is-active aim; then "$(PREFIX)/bin/aim" restart; fi
+	@scripts/check-alias.sh
 
 skills:
 	install -Dm644 skills/aim/SKILL.md $(CLAUDE_DIR)/skills/aim/SKILL.md
