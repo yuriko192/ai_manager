@@ -1,0 +1,55 @@
+scripts/check-alias.sh
+  s_f8ccb48281b6db::t_d43cae8386ea5e 9-20
+scripts/aim.plist
+  s_f8ccb48281b6db::t_d43cae8386ea5e 1-2,4-42
+  s_f8ccb48281b6db::t_a3e7bbe3b7066a 3
+src/agent.zig
+  s_f8ccb48281b6db::t_d43cae8386ea5e 252
+src/macos/service.zig
+  s_f8ccb48281b6db::t_d43cae8386ea5e 1-87,94-150
+  s_f8ccb48281b6db::t_17b66f976f64ec 88-93
+src/linux/service.zig
+  s_f8ccb48281b6db::t_d43cae8386ea5e 1-86
+src/linux/process.zig
+  s_f8ccb48281b6db::t_ece69c4ce896ff 46-50
+  s_f8ccb48281b6db::t_d43cae8386ea5e 1-45
+Makefile
+  s_f8ccb48281b6db::t_a3e7bbe3b7066a 40-42
+  s_f8ccb48281b6db::t_d43cae8386ea5e 5-6,8,20-24,26-29,36-39,43-47,50-51
+src/platform.zig
+  s_f8ccb48281b6db::t_d43cae8386ea5e 1-16
+README.md
+  s_f8ccb48281b6db::t_b3a134d16e4c87 285-297
+  s_f8ccb48281b6db::t_c4c5ee9a940540 22,25
+  s_f8ccb48281b6db::t_80e17ee9bcc402 124
+  s_f8ccb48281b6db::t_c79eeca809d4d9 134
+src/daemon.zig
+  s_f8ccb48281b6db::t_d43cae8386ea5e 1,4,11,22,40,51,56,64,69,81,83-86,100
+src/pair.zig
+  s_f8ccb48281b6db::t_d43cae8386ea5e 49
+src/tmux.zig
+  s_f8ccb48281b6db::t_d43cae8386ea5e 4,21-22,24
+src/util.zig
+  s_f8ccb48281b6db::t_d43cae8386ea5e 2,75-76,90,97-106
+  s_f8ccb48281b6db::t_ece69c4ce896ff 92
+  s_f8ccb48281b6db::t_d341f336b92bd0 107-108
+src/macos/process.zig
+  s_f8ccb48281b6db::t_d43cae8386ea5e 1-36,38-81,101
+  s_f8ccb48281b6db::t_ece69c4ce896ff 37,82-100
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.11",
+  "base_commit_sha": "3fb464ee1c34233017934fbbf22bf6830a0127fe",
+  "prompts": {},
+  "sessions": {
+    "s_f8ccb48281b6db": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "81921ae0-38c7-457b-8632-06673fdc06b3",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "ivan-wij <ivan.wijaya@tiket.com>"
+    }
+  }
+}
