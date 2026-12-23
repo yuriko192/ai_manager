@@ -1,0 +1,43 @@
+README.md
+  s_fe7cbc29e07e97::t_c2cb4a53460038 28,59,101-116,121,136
+build.zig
+  s_fe7cbc29e07e97::t_f55efeb01aac28 22-27
+skills/aim/SKILL.md
+  s_fe7cbc29e07e97::t_c35c3b43332043 3,33-47
+src/agent.zig
+  s_fe7cbc29e07e97::t_c953d04c26b8e9 5,15,27-28,36-43,67-78,87,319-322,329
+src/claude.zig
+  s_fe7cbc29e07e97::t_da7596275a6548 11
+src/linux/camera.zig
+  s_fe7cbc29e07e97::t_60b698d44274ce 1-5
+src/macos/camera.m
+  s_fe7cbc29e07e97::t_00f784146fea33 1-115
+src/macos/camera.zig
+  s_fe7cbc29e07e97::t_ef4a18a6d012eb 1-48
+src/main.zig
+  s_fe7cbc29e07e97::t_598b02e96dd768 18,37-39,64-66,68
+src/platform.zig
+  s_fe7cbc29e07e97::t_8d42f416c276f8 17-23
+src/ticket.zig
+  s_fe7cbc29e07e97::t_8f2e0c434eb490 1-48
+src/ui.zig
+  s_fe7cbc29e07e97::t_3a298360282e42 7,22,26-32,55,72-73,103-110,115,202-210,258-260,266-269,284-287,459,521,727-736,782-786,838-842,845-849,852,854-911,1220,1236-1237,1248
+src/util.zig
+  s_fe7cbc29e07e97::t_3753fc60638cc8 97-107
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.11",
+  "base_commit_sha": "1fe08fcfe7c35cab46b6ff1d588e6043e89a7fa0",
+  "prompts": {},
+  "sessions": {
+    "s_fe7cbc29e07e97": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "63705ecc-accd-470a-97b7-86e04b7b1ea2",
+        "model": "unknown"
+      },
+      "human_author": "ivan-wij <ivan.wijaya@tiket.com>"
+    }
+  }
+}
