@@ -62,6 +62,8 @@ pub const Agent = struct {
     pid_start: i64,
     created: i64,
     updated: i64,
+    /// Subagents and other tasks without a process of their own that still ran when the agent became idle.
+    tasks: i64,
 
     pub fn displayTitle(a: Agent) []const u8 {
         return if (a.title.len > 0) a.title else "New agent";
@@ -75,7 +77,7 @@ pub const Agent = struct {
     }
 };
 
-const columns = "id,cwd,title,grp,summary,prompt,status,registered,tmux,pane,pid,pid_start,created,updated,job";
+const columns = "id,cwd,title,grp,summary,prompt,status,registered,tmux,pane,pid,pid_start,created,updated,job,tasks";
 
 pub const Db = struct {
     handle: *Sqlite,
@@ -105,12 +107,14 @@ pub const Db = struct {
             \\  pid_start INTEGER NOT NULL DEFAULT 0,
             \\  created INTEGER NOT NULL DEFAULT 0,
             \\  updated INTEGER NOT NULL DEFAULT 0,
-            \\  job TEXT NOT NULL DEFAULT ''
+            \\  job TEXT NOT NULL DEFAULT '',
+            \\  tasks INTEGER NOT NULL DEFAULT 0
             \\);
         ;
         if (sqlite3_exec(h, schema, null, null, null) != 0) return error.Sqlite;
-        // For databases from before this column. Fails when it is already there.
+        // For databases from before these columns. Fails when they are already there.
         _ = sqlite3_exec(h, "ALTER TABLE agents ADD COLUMN job TEXT NOT NULL DEFAULT ''", null, null, null);
+        _ = sqlite3_exec(h, "ALTER TABLE agents ADD COLUMN tasks INTEGER NOT NULL DEFAULT 0", null, null, null);
         return .{ .handle = h };
     }
 
@@ -175,6 +179,7 @@ pub const Db = struct {
                 .created = sqlite3_column_int64(s, 12),
                 .updated = sqlite3_column_int64(s, 13),
                 .job = try text(arena, s, 14),
+                .tasks = sqlite3_column_int64(s, 15),
             });
         }
         return out.items;
@@ -198,6 +203,10 @@ pub const Db = struct {
 
     pub fn setStatus(db: Db, id: []const u8, status: Status, now: i64) !void {
         try db.exec("UPDATE agents SET status=?2, updated=?3 WHERE id=?1", .{ id, @tagName(status), now });
+    }
+
+    pub fn setTasks(db: Db, id: []const u8, tasks: i64) !void {
+        try db.exec("UPDATE agents SET tasks=?2 WHERE id=?1", .{ id, tasks });
     }
 
     pub fn setGroup(db: Db, id: []const u8, group: []const u8, locked: bool) !void {

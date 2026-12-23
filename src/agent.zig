@@ -172,7 +172,10 @@ pub fn hook(ctx: Ctx, db: Db, name: []const u8) !void {
 
     switch (event) {
         .SessionStart => {
-            if (!std.mem.eql(u8, string(input, "source"), "compact")) try db.setStatus(id, if (busy) .working else .idle, now);
+            if (!std.mem.eql(u8, string(input, "source"), "compact")) {
+                try db.setTasks(id, 0);
+                try db.setStatus(id, if (busy) .working else .idle, now);
+            }
             const a = (try db.get(ctx.arena, id)).?;
             if (!a.registered) try remind(ctx);
             // After /clear the session holds a new conversation.
@@ -199,6 +202,7 @@ pub fn hook(ctx: Ctx, db: Db, name: []const u8) !void {
             }
         },
         .Stop, .StopFailure, .Interrupt => {
+            if (tasksWithoutProcess(input)) |n| try db.setTasks(id, n);
             try db.setStatus(id, .idle, now);
             try showTitle(ctx, (try db.get(ctx.arena, id)).?);
         },
@@ -209,6 +213,20 @@ pub fn hook(ctx: Ctx, db: Db, name: []const u8) !void {
         },
         .PostToolUse, .PostToolUseFailure => unreachable,
     }
+}
+
+/// How many background tasks still run inside Claude Code itself, such as subagents.
+/// Shell commands are left out, because their processes show whether they still run.
+/// Null if the event does not tell.
+fn tasksWithoutProcess(input: std.json.Value) ?i64 {
+    if (input != .object) return null;
+    const tasks = input.object.get("background_tasks") orelse return null;
+    if (tasks != .array) return null;
+    var n: i64 = 0;
+    for (tasks.array.items) |t| {
+        if (!std.mem.eql(u8, string(t, "type"), "shell")) n += 1;
+    }
+    return n;
 }
 
 /// `/background` ends a session and continues it as a copy with a new id. The copy

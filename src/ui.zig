@@ -643,7 +643,11 @@ const App = struct {
             },
             .stop => {
                 const a = app.current() orelse return app.say("Select an agent first.", .{});
-                app.dialog = if (a.status == .ended) .remove else .stop;
+                if (a.status == .ended) {
+                    app.dialog = .remove;
+                } else if (try app.interrupts(a)) {
+                    app.dialog = .stop;
+                } else try app.stop(a);
             },
             .confirm => {
                 app.dialog = .none;
@@ -688,6 +692,15 @@ const App = struct {
             try app.selected_key.appendSlice(app.ctx.gpa, name);
         }
         try app.reload();
+    }
+
+    /// Whether stopping the agent may interrupt work.
+    fn interrupts(app: *App, a: Agent) !bool {
+        const arena = app.data.allocator();
+        // The list can be a second old.
+        const latest = try app.db.get(arena, a.id) orelse return true;
+        if (latest.status != .idle or latest.tasks > 0) return true;
+        return util.runsCommand(app.ctx, arena, latest.pid, latest.pid_start);
     }
 
     fn stop(app: *App, a: Agent) !void {

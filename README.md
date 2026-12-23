@@ -56,7 +56,7 @@ Run `aim`.
 | `s` or `/` | Search. `Enter` keeps the matches, `Esc` clears them |
 | `n` | Start a new agent in a folder you choose |
 | `r` | Move the agent to another group, or rename the group |
-| `x` | Stop the agent, or remove an ended one from the list |
+| `x` | Stop the agent, or remove an ended one from the list. An idle agent with nothing running in the background stops without a question |
 | `q` | Quit. Agents keep running |
 
 The mouse works too: click to select, double-click to open, scroll the list or the preview, and click the buttons.

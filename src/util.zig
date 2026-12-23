@@ -69,7 +69,7 @@ pub fn uuid(io: std.Io, arena: std.mem.Allocator) ![]const u8 {
     return std.fmt.allocPrint(arena, "{x}-{x}-{x}-{x}-{x}", .{ b[0..4], b[4..6], b[6..8], b[8..10], b[10..16] });
 }
 
-pub const Proc = struct { comm: []const u8, ppid: i64, start: i64 };
+pub const Proc = struct { comm: []const u8, ppid: i64, session: i64, start: i64 };
 
 /// Reads /proc/<pid>/stat. Null if the process is gone.
 pub fn proc(ctx: Ctx, arena: std.mem.Allocator, pid: i64) ?Proc {
@@ -85,10 +85,11 @@ pub fn proc(ctx: Ctx, arena: std.mem.Allocator, pid: i64) ?Proc {
     const open = std.mem.indexOfScalar(u8, data, '(') orelse return null;
     const close = std.mem.lastIndexOfScalar(u8, data, ')') orelse return null;
     var it = std.mem.tokenizeScalar(u8, data[close + 1 ..], ' ');
-    var out: Proc = .{ .comm = data[open + 1 .. close], .ppid = 0, .start = 0 };
+    var out: Proc = .{ .comm = data[open + 1 .. close], .ppid = 0, .session = 0, .start = 0 };
     var i: usize = 0;
     while (it.next()) |f| : (i += 1) switch (i) {
         1 => out.ppid = std.fmt.parseInt(i64, f, 10) catch return null,
+        3 => out.session = std.fmt.parseInt(i64, f, 10) catch return null,
         19 => {
             out.start = std.fmt.parseInt(i64, f, 10) catch return null;
             return out;
@@ -102,6 +103,23 @@ pub fn proc(ctx: Ctx, arena: std.mem.Allocator, pid: i64) ?Proc {
 pub fn alive(ctx: Ctx, arena: std.mem.Allocator, pid: i64, start: i64) bool {
     const p = proc(ctx, arena, pid) orelse return false;
     return p.start == start;
+}
+
+/// Whether the agent with this process runs a command, also one in the background. True
+/// if that is unknown. Claude Code starts each command in a session of its own, unlike
+/// helpers such as MCP servers, which run as long as the agent does.
+pub fn runsCommand(ctx: Ctx, arena: std.mem.Allocator, pid: i64, start: i64) bool {
+    const agent = proc(ctx, arena, pid) orelse return true;
+    if (agent.start != start) return true;
+    var dir = std.Io.Dir.openDirAbsolute(ctx.io, "/proc", .{ .iterate = true }) catch return true;
+    defer dir.close(ctx.io);
+    var it = dir.iterate();
+    while (it.next(ctx.io) catch return true) |entry| {
+        const child = std.fmt.parseInt(i64, entry.name, 10) catch continue;
+        const p = proc(ctx, arena, child) orelse continue;
+        if (p.ppid == pid and p.session != agent.session) return true;
+    }
+    return false;
 }
 
 pub fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
