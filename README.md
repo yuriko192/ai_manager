@@ -57,6 +57,7 @@ Run `aim`.
 | `n` | Start a new agent in a folder you choose |
 | `r` | Move the agent to another group, or rename the group |
 | `x` | Stop the agent, or remove an ended one from the list. An idle agent with nothing running in the background stops without a question |
+| `Ctrl+x` | Stop all idle agents with nothing running in the background, without a question. Includes agents hidden by the search or a folded group |
 | `q` | Quit. Agents keep running |
 
 The mouse works too: click to select, double-click to open, scroll the list or the preview, and click the buttons.

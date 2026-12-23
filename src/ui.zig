@@ -22,7 +22,7 @@ const Event = union(enum) {
 };
 const Loop = vaxis.Loop(Event);
 
-const Action = enum { search, open, new, regroup, stop, quit, confirm, cancel, folder_text, folder_up };
+const Action = enum { search, open, new, regroup, stop, stop_idle, quit, confirm, cancel, folder_text, folder_up };
 
 /// What a mouse press on a part of the screen does.
 const Hit = struct {
@@ -373,6 +373,7 @@ const App = struct {
         app.message.clearRetainingCapacity();
         if (key.matches('c', .{ .ctrl = true })) return app.act(.quit);
         // These work the same while searching.
+        if (key.matches('x', .{ .ctrl = true })) return app.act(.stop_idle);
         if (key.matches(Key.up, .{})) return app.select(app.selected -| 1);
         if (key.matches(Key.down, .{})) return app.select(app.selected + 1);
         if (key.matches(Key.page_up, .{})) return app.select(app.selected -| app.list_height);
@@ -649,6 +650,7 @@ const App = struct {
                     app.dialog = .stop;
                 } else try app.stop(a);
             },
+            .stop_idle => try app.stopIdle(),
             .confirm => {
                 app.dialog = .none;
                 switch (dialog) {
@@ -704,9 +706,34 @@ const App = struct {
     }
 
     fn stop(app: *App, a: Agent) !void {
+        if (!try app.end(a)) return app.say("Claude Code could not stop this agent.", .{});
+        app.say("Stopped. Open it again to resume the conversation.", .{});
+        try app.reload();
+    }
+
+    /// Stops every agent whose work is not interrupted by it, also those that are not
+    /// visible because of the search or a folded group.
+    fn stopIdle(app: *App) !void {
+        var stopped: usize = 0;
+        var failed: usize = 0;
+        for (app.agents) |a| {
+            if (a.status == .ended or try app.interrupts(a)) continue;
+            // One that cannot be stopped does not keep the others running.
+            if (app.end(a) catch false) stopped += 1 else failed += 1;
+        }
+        if (failed > 0) {
+            app.say("Stopped idle agents: {d}. Could not stop: {d}.", .{ stopped, failed });
+        } else if (stopped > 0) {
+            app.say("Stopped idle agents: {d}. Open one again to resume its conversation.", .{stopped});
+        } else app.say("There are no idle agents to stop.", .{});
+        try app.reload();
+    }
+
+    /// Returns false if Claude Code could not stop an agent in the background.
+    fn end(app: *App, a: Agent) !bool {
         // Closing the tmux session only closes the view of an agent in the background.
         if (a.job.len > 0 and util.alive(app.ctx, app.data.allocator(), a.pid, a.pid_start)) {
-            if (!try background.stop(app.ctx, app.data.allocator(), a.job)) return app.say("Claude Code could not stop this agent.", .{});
+            if (!try background.stop(app.ctx, app.data.allocator(), a.job)) return false;
         }
         if (a.tmux.len > 0) {
             const session = try std.fmt.allocPrint(app.data.allocator(), "={s}", .{a.tmux});
@@ -715,8 +742,7 @@ const App = struct {
             try std.posix.kill(@intCast(a.pid), .TERM);
         }
         try app.db.setStatus(a.id, .ended, app.ctx.now());
-        app.say("Stopped. Open it again to resume the conversation.", .{});
-        try app.reload();
+        return true;
     }
 
     const Start = union(enum) { blank: []const u8, resumed: Agent, forked: Agent, attached: Agent };
