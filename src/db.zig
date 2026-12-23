@@ -1,0 +1,212 @@
+//! SQLite store for agents. The C API is declared by hand because only a
+//! handful of functions are needed.
+const std = @import("std");
+
+const Sqlite = opaque {};
+const CStmt = opaque {};
+
+extern fn sqlite3_open(path: [*:0]const u8, db: *?*Sqlite) c_int;
+extern fn sqlite3_close(db: *Sqlite) c_int;
+extern fn sqlite3_busy_timeout(db: *Sqlite, ms: c_int) c_int;
+extern fn sqlite3_exec(db: *Sqlite, sql: [*:0]const u8, cb: ?*const anyopaque, arg: ?*anyopaque, err: ?*?[*:0]u8) c_int;
+extern fn sqlite3_prepare_v2(db: *Sqlite, sql: [*]const u8, len: c_int, stmt: *?*CStmt, tail: ?*?[*]const u8) c_int;
+/// The destructor is declared as an integer so that SQLITE_TRANSIENT (-1) can be passed.
+extern fn sqlite3_bind_text(stmt: *CStmt, idx: c_int, text: [*]const u8, len: c_int, destructor: isize) c_int;
+extern fn sqlite3_bind_int64(stmt: *CStmt, idx: c_int, value: i64) c_int;
+extern fn sqlite3_step(stmt: *CStmt) c_int;
+extern fn sqlite3_finalize(stmt: *CStmt) c_int;
+extern fn sqlite3_column_text(stmt: *CStmt, col: c_int) ?[*]const u8;
+extern fn sqlite3_column_bytes(stmt: *CStmt, col: c_int) c_int;
+extern fn sqlite3_column_int64(stmt: *CStmt, col: c_int) i64;
+
+const ROW = 100;
+const DONE = 101;
+
+pub const Error = error{Sqlite};
+
+pub const Status = enum {
+    /// Started by aim; no hook has reported yet.
+    starting,
+    working,
+    needs_input,
+    idle,
+    ended,
+
+    pub fn label(s: Status) []const u8 {
+        return switch (s) {
+            .starting => "running",
+            .working => "working",
+            .needs_input => "needs input",
+            .idle => "idle",
+            .ended => "ended",
+        };
+    }
+};
+
+pub const Agent = struct {
+    id: []const u8,
+    cwd: []const u8,
+    title: []const u8,
+    group: []const u8,
+    summary: []const u8,
+    prompt: []const u8,
+    status: Status,
+    registered: bool,
+    /// tmux session created by aim, or empty.
+    tmux: []const u8,
+    /// tmux pane id when the agent runs in a session aim did not create, or empty.
+    pane: []const u8,
+    pid: i64,
+    pid_start: i64,
+    created: i64,
+    updated: i64,
+
+    pub fn displayTitle(a: Agent) []const u8 {
+        return if (a.title.len > 0) a.title else "New agent";
+    }
+};
+
+const columns = "id,cwd,title,grp,summary,prompt,status,registered,tmux,pane,pid,pid_start,created,updated";
+
+pub const Db = struct {
+    handle: *Sqlite,
+
+    pub fn open(path: [:0]const u8) Error!Db {
+        var handle: ?*Sqlite = null;
+        const rc = sqlite3_open(path.ptr, &handle);
+        const h = handle orelse return error.Sqlite;
+        errdefer _ = sqlite3_close(h);
+        if (rc != 0) return error.Sqlite;
+        _ = sqlite3_busy_timeout(h, 2000);
+        const schema =
+            \\PRAGMA journal_mode=WAL;
+            \\CREATE TABLE IF NOT EXISTS agents(
+            \\  id TEXT PRIMARY KEY,
+            \\  cwd TEXT NOT NULL DEFAULT '',
+            \\  title TEXT NOT NULL DEFAULT '',
+            \\  grp TEXT NOT NULL DEFAULT '',
+            \\  grp_locked INTEGER NOT NULL DEFAULT 0,
+            \\  summary TEXT NOT NULL DEFAULT '',
+            \\  prompt TEXT NOT NULL DEFAULT '',
+            \\  status TEXT NOT NULL DEFAULT 'starting',
+            \\  registered INTEGER NOT NULL DEFAULT 0,
+            \\  tmux TEXT NOT NULL DEFAULT '',
+            \\  pane TEXT NOT NULL DEFAULT '',
+            \\  pid INTEGER NOT NULL DEFAULT 0,
+            \\  pid_start INTEGER NOT NULL DEFAULT 0,
+            \\  created INTEGER NOT NULL DEFAULT 0,
+            \\  updated INTEGER NOT NULL DEFAULT 0
+            \\);
+        ;
+        if (sqlite3_exec(h, schema, null, null, null) != 0) return error.Sqlite;
+        return .{ .handle = h };
+    }
+
+    pub fn close(db: Db) void {
+        _ = sqlite3_close(db.handle);
+    }
+
+    fn prepare(db: Db, sql: []const u8, args: anytype) Error!*CStmt {
+        var stmt: ?*CStmt = null;
+        if (sqlite3_prepare_v2(db.handle, sql.ptr, @intCast(sql.len), &stmt, null) != 0) return error.Sqlite;
+        const s = stmt orelse return error.Sqlite;
+        errdefer _ = sqlite3_finalize(s);
+        inline for (args, 1..) |arg, i| {
+            const rc = switch (@TypeOf(arg)) {
+                i64 => sqlite3_bind_int64(s, i, arg),
+                else => blk: {
+                    const bytes: []const u8 = arg;
+                    break :blk sqlite3_bind_text(s, i, bytes.ptr, @intCast(bytes.len), -1);
+                },
+            };
+            if (rc != 0) return error.Sqlite;
+        }
+        return s;
+    }
+
+    /// Runs a statement that returns no rows.
+    pub fn exec(db: Db, sql: []const u8, args: anytype) Error!void {
+        const s = try db.prepare(sql, args);
+        defer _ = sqlite3_finalize(s);
+        if (sqlite3_step(s) != DONE) return error.Sqlite;
+    }
+
+    fn text(arena: std.mem.Allocator, s: *CStmt, col: c_int) ![]const u8 {
+        const ptr = sqlite3_column_text(s, col) orelse return "";
+        const len: usize = @intCast(sqlite3_column_bytes(s, col));
+        return arena.dupe(u8, ptr[0..len]);
+    }
+
+    fn query(db: Db, arena: std.mem.Allocator, comptime tail: []const u8, args: anytype) ![]Agent {
+        const s = try db.prepare("SELECT " ++ columns ++ " FROM agents " ++ tail, args);
+        defer _ = sqlite3_finalize(s);
+        var out: std.ArrayList(Agent) = .empty;
+        while (true) {
+            switch (sqlite3_step(s)) {
+                ROW => {},
+                DONE => break,
+                else => return error.Sqlite,
+            }
+            try out.append(arena, .{
+                .id = try text(arena, s, 0),
+                .cwd = try text(arena, s, 1),
+                .title = try text(arena, s, 2),
+                .group = try text(arena, s, 3),
+                .summary = try text(arena, s, 4),
+                .prompt = try text(arena, s, 5),
+                .status = std.meta.stringToEnum(Status, try text(arena, s, 6)) orelse .idle,
+                .registered = sqlite3_column_int64(s, 7) != 0,
+                .tmux = try text(arena, s, 8),
+                .pane = try text(arena, s, 9),
+                .pid = sqlite3_column_int64(s, 10),
+                .pid_start = sqlite3_column_int64(s, 11),
+                .created = sqlite3_column_int64(s, 12),
+                .updated = sqlite3_column_int64(s, 13),
+            });
+        }
+        return out.items;
+    }
+
+    /// Newest first. Ordered by creation so that rows do not jump while the user clicks.
+    pub fn list(db: Db, arena: std.mem.Allocator) ![]Agent {
+        return db.query(arena, "ORDER BY created DESC, id LIMIT 1000", .{});
+    }
+
+    pub fn get(db: Db, arena: std.mem.Allocator, id: []const u8) !?Agent {
+        const rows = try db.query(arena, "WHERE id=?1", .{id});
+        return if (rows.len == 0) null else rows[0];
+    }
+
+    /// Creates the row if it is missing. The directory is only set once, because
+    /// a session can only be resumed from the directory it started in.
+    pub fn ensure(db: Db, id: []const u8, cwd: []const u8, now: i64) !void {
+        try db.exec("INSERT OR IGNORE INTO agents(id,cwd,created,updated) VALUES(?1,?2,?3,?3)", .{ id, cwd, now });
+    }
+
+    pub fn setStatus(db: Db, id: []const u8, status: Status, now: i64) !void {
+        try db.exec("UPDATE agents SET status=?2, updated=?3 WHERE id=?1", .{ id, @tagName(status), now });
+    }
+
+    pub fn setGroup(db: Db, id: []const u8, group: []const u8, locked: bool) !void {
+        try db.exec("UPDATE agents SET grp=?2, grp_locked=?3 WHERE id=?1", .{ id, group, @as(i64, @intFromBool(locked)) });
+    }
+
+    pub fn remove(db: Db, id: []const u8) !void {
+        try db.exec("DELETE FROM agents WHERE id=?1", .{id});
+    }
+
+    pub const Group = struct { name: []const u8, titles: []const u8 };
+
+    /// Recently used groups with a few of their titles.
+    pub fn groups(db: Db, arena: std.mem.Allocator, limit: i64) ![]Group {
+        const s = try db.prepare(
+            \\SELECT grp, substr(group_concat(title, '; '),1,160) FROM (SELECT grp,title,updated FROM agents WHERE grp<>'' ORDER BY updated DESC)
+            \\GROUP BY grp ORDER BY max(updated) DESC LIMIT ?1
+        , .{limit});
+        defer _ = sqlite3_finalize(s);
+        var out: std.ArrayList(Group) = .empty;
+        while (sqlite3_step(s) == ROW)
+            try out.append(arena, .{ .name = try text(arena, s, 0), .titles = try text(arena, s, 1) });
+        return out.items;
+    }
+};

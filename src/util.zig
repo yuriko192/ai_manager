@@ -1,0 +1,105 @@
+const std = @import("std");
+
+/// Shared state for one run of the program.
+pub const Ctx = struct {
+    io: std.Io,
+    gpa: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    env: *std.process.Environ.Map,
+    data_dir: []const u8,
+
+    pub fn now(ctx: Ctx) i64 {
+        return std.Io.Timestamp.now(ctx.io, .real).toSeconds();
+    }
+
+    pub fn nowMs(ctx: Ctx) i64 {
+        return std.Io.Timestamp.now(ctx.io, .awake).toMilliseconds();
+    }
+
+    pub fn print(ctx: Ctx, comptime fmt: []const u8, args: anytype) !void {
+        const s = try std.fmt.allocPrint(ctx.arena, fmt, args);
+        try std.Io.File.stdout().writeStreamingAll(ctx.io, s);
+    }
+
+    pub fn home(ctx: Ctx) ![]const u8 {
+        return ctx.env.get("HOME") orelse error.NoHome;
+    }
+
+    pub fn claudeDir(ctx: Ctx) ![]const u8 {
+        if (ctx.env.get("CLAUDE_CONFIG_DIR")) |d| if (d.len > 0) return d;
+        return std.fs.path.join(ctx.arena, &.{ try ctx.home(), ".claude" });
+    }
+};
+
+pub fn dataDir(arena: std.mem.Allocator, env: *std.process.Environ.Map) ![]const u8 {
+    if (env.get("AIM_DATA_DIR")) |d| if (d.len > 0) return d;
+    if (env.get("XDG_DATA_HOME")) |d| if (d.len > 0) return std.fs.path.join(arena, &.{ d, "aim" });
+    return std.fs.path.join(arena, &.{ env.get("HOME") orelse return error.NoHome, ".local/share/aim" });
+}
+
+/// One line of printable text, cut to `max` bytes at a character boundary.
+pub fn clean(arena: std.mem.Allocator, s: []const u8, max: usize) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var space = true;
+    const valid = std.unicode.utf8ValidateSlice(s);
+    for (s) |c| {
+        if (c <= ' ' or c == 0x7f or (!valid and c >= 0x80)) {
+            if (!space) try out.append(arena, ' ');
+            space = true;
+        } else {
+            try out.append(arena, c);
+            space = false;
+        }
+        if (out.items.len > max) break;
+    }
+    var len = @min(out.items.len, max);
+    if (len < out.items.len) while (len > 0 and out.items[len] & 0xC0 == 0x80) : (len -= 1) {};
+    return std.mem.trim(u8, out.items[0..len], " ");
+}
+
+pub fn uuid(io: std.Io, arena: std.mem.Allocator) ![]const u8 {
+    var b: [16]u8 = undefined;
+    std.Io.random(io, &b);
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    return std.fmt.allocPrint(arena, "{x}-{x}-{x}-{x}-{x}", .{ b[0..4], b[4..6], b[6..8], b[8..10], b[10..16] });
+}
+
+pub const Proc = struct { comm: []const u8, ppid: i64, start: i64 };
+
+/// Reads /proc/<pid>/stat. Null if the process is gone.
+pub fn proc(ctx: Ctx, arena: std.mem.Allocator, pid: i64) ?Proc {
+    if (pid <= 0) return null;
+    var path_buf: [64]u8 = undefined;
+    const path = std.fmt.bufPrint(&path_buf, "/proc/{d}/stat", .{pid}) catch return null;
+    // Files in /proc report a size of zero, so read until the end instead of trusting it.
+    var file = std.Io.Dir.openFileAbsolute(ctx.io, path, .{}) catch return null;
+    defer file.close(ctx.io);
+    var buf: [1024]u8 = undefined;
+    var reader = file.readerStreaming(ctx.io, &buf);
+    const data = reader.interface.allocRemaining(arena, .limited(4096)) catch return null;
+    const open = std.mem.indexOfScalar(u8, data, '(') orelse return null;
+    const close = std.mem.lastIndexOfScalar(u8, data, ')') orelse return null;
+    var it = std.mem.tokenizeScalar(u8, data[close + 1 ..], ' ');
+    var out: Proc = .{ .comm = data[open + 1 .. close], .ppid = 0, .start = 0 };
+    var i: usize = 0;
+    while (it.next()) |f| : (i += 1) switch (i) {
+        1 => out.ppid = std.fmt.parseInt(i64, f, 10) catch return null,
+        19 => {
+            out.start = std.fmt.parseInt(i64, f, 10) catch return null;
+            return out;
+        },
+        else => {},
+    };
+    return null;
+}
+
+/// True if the recorded process still runs. The start time guards against pid reuse.
+pub fn alive(ctx: Ctx, arena: std.mem.Allocator, pid: i64, start: i64) bool {
+    const p = proc(ctx, arena, pid) orelse return false;
+    return p.start == start;
+}
+
+pub fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
+    return std.ascii.findIgnoreCase(haystack, needle) != null;
+}
