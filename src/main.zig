@@ -1,12 +1,49 @@
 const std = @import("std");
+const agent = @import("agent.zig");
 const util = @import("util.zig");
 const Db = @import("db.zig").Db;
 
 pub const std_options: std.Options = .{ .log_level = .err };
 
+const help =
+    \\aim: find, open and start AI agents.
+    \\
+    \\  aim groups             Print existing groups
+    \\  aim register --title <text> [--group <name>] [--summary <text>] [--session <id>]
+    \\                         Used by agents to say what they are working on
+    \\  aim hook <event>       Used by the hooks
+    \\
+;
+
 pub fn main(init: std.process.Init) !void {
-    _, const db = try open(init);
+    const arena = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(arena);
+    const cmd: []const u8 = if (args.len > 1) args[1] else "";
+    if (std.mem.eql(u8, cmd, "hook")) {
+        runHook(init, args) catch {};
+        return;
+    }
+    if (std.mem.eql(u8, cmd, "help") or std.mem.eql(u8, cmd, "--help") or std.mem.eql(u8, cmd, "-h"))
+        return std.Io.File.stdout().writeStreamingAll(init.io, help);
+
+    const ctx, const db = try open(init);
     defer db.close();
+
+    if (std.mem.eql(u8, cmd, "register")) {
+        try agent.register(ctx, db, args[2..]);
+    } else if (std.mem.eql(u8, cmd, "groups")) {
+        try agent.printGroups(ctx, db);
+    } else {
+        try std.Io.File.stdout().writeStreamingAll(init.io, help);
+        std.process.exit(2);
+    }
+}
+
+fn runHook(init: std.process.Init, args: []const [:0]const u8) !void {
+    if (args.len < 3) return;
+    const ctx, const db = try open(init);
+    defer db.close();
+    try agent.hook(ctx, db, args[2]);
 }
 
 fn open(init: std.process.Init) !struct { util.Ctx, Db } {
