@@ -114,3 +114,7 @@ fn open(init: std.process.Init) !struct { util.Ctx, Db } {
     _ = try std.Io.Dir.cwd().createDirPathStatus(init.io, ctx.data_dir, .fromMode(0o700));
     return .{ ctx, try Db.open(try util.dbPath(arena, ctx.data_dir)) };
 }
+
+test {
+    _ = @import("conversation.zig");
+}

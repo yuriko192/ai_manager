@@ -31,4 +31,7 @@ pub fn build(b: *std.Build) void {
     const run = b.addRunArtifact(exe);
     run.addPassthruArgs();
     b.step("run", "Run the TUI").dependOn(&run.step);
+
+    const tests = b.addTest(.{ .root_module = mod });
+    b.step("test", "Run the tests").dependOn(&b.addRunArtifact(tests).step);
 }

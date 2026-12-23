@@ -105,6 +105,12 @@ pub fn findProgram(ctx: Ctx, arena: std.mem.Allocator, name: []const u8) !?[]con
     return null;
 }
 
+/// Null if the file is missing or looks different.
+pub fn readJson(comptime T: type, ctx: Ctx, arena: std.mem.Allocator, path: []const u8) ?T {
+    const data = std.Io.Dir.cwd().readFileAlloc(ctx.io, path, arena, .limited(16 << 20)) catch return null;
+    return std.json.parseFromSliceLeaky(T, arena, data, .{ .ignore_unknown_fields = true }) catch null;
+}
+
 pub const Output = enum { inherit, ignore };
 
 /// Runs the program and returns whether it succeeded.

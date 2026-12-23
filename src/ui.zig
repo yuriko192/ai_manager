@@ -1,6 +1,7 @@
 const std = @import("std");
 const vaxis = @import("vaxis");
 const ansi = @import("ansi.zig");
+const conversation = @import("conversation.zig");
 const db_mod = @import("db.zig");
 const folders = @import("folders.zig");
 const lifecycle = @import("lifecycle.zig");
@@ -52,7 +53,7 @@ const Row = union(enum) { group: usize, agent: usize };
 
 const Group = struct { name: []const u8, members: std.ArrayList(usize), live: usize, waiting: usize };
 
-const Dialog = enum { none, stop, remove, fork, regroup, new, scan, unknown };
+const Dialog = enum { none, stop, remove, fork, regroup, new, scan };
 
 /// Why the screen was closed.
 const Next = union(enum) { quit, attach: []const u8 };
@@ -205,8 +206,6 @@ const App = struct {
     scan: ?std.Io.Future(void) = null,
     scan_number: usize = 0,
     scan_buf: [1024]u8 = undefined,
-    /// The session of a scanned code that aim does not know.
-    unknown: [36]u8 = undefined,
 
     fn deinit(app: *App) void {
         const gpa = app.ctx.gpa;
@@ -780,10 +779,6 @@ const App = struct {
                 app.dialog = .none;
                 switch (dialog) {
                     .none, .scan => {},
-                    .unknown => {
-                        const command = resume_command ++ app.unknown;
-                        if (try app.copy(command)) app.say("Copied: {s}", .{command});
-                    },
                     .fork => try app.start(.{ .forked = app.current() orelse return }),
                     .remove => {
                         try app.db.remove((app.current() orelse return).id);
@@ -835,23 +830,15 @@ const App = struct {
 
     fn copyId(app: *App) !void {
         const a = app.current() orelse return app.say("Select an agent first.", .{});
-        if (try app.copy(a.id)) app.say("Copied the agent ID: {s}", .{a.id});
-    }
-
-    /// Returns false, with a message, if that did not work.
-    fn copy(app: *App, s: []const u8) !bool {
         if (app.ctx.env.get("TMUX") != null) {
             // By default, tmux ignores programs that set the clipboard themselves.
-            const r = try tmux.run(app.ctx, app.data.allocator(), &.{ "set-buffer", "-w", "--", s });
-            if (!r.ok) {
-                app.say("tmux: {s}", .{r.err});
-                return false;
-            }
+            const r = try tmux.run(app.ctx, app.data.allocator(), &.{ "set-buffer", "-w", "--", a.id });
+            if (!r.ok) return app.say("tmux: {s}", .{r.err});
         } else {
             app.copied.clearRetainingCapacity();
-            try app.copied.appendSlice(app.ctx.gpa, s);
+            try app.copied.appendSlice(app.ctx.gpa, a.id);
         }
-        return true;
+        app.say("Copied the agent ID: {s}", .{a.id});
     }
 
     // ---- scanning ----
@@ -879,10 +866,11 @@ const App = struct {
             else => app.say("Scanning failed: {t}", .{err}),
         };
         const id = sessionId(scanned) orelse return app.say("This QR code is not of an agent.", .{});
-        const a = try app.db.get(app.data.allocator(), &id) orelse {
-            app.unknown = id;
-            app.dialog = .unknown;
-            return;
+        const arena = app.data.allocator();
+        const a = try app.db.get(arena, &id) orelse blk: {
+            if (!try conversation.import(app.ctx, arena, app.db, &id))
+                return app.say("The agent {s} does not exist on this computer.", .{id});
+            break :blk (try app.db.get(arena, &id)).?;
         };
 
         // It may be hidden by the search, the list or a folded group.
@@ -1234,7 +1222,6 @@ const App = struct {
             .fork => .{ "This agent is still running in another terminal, which cannot be moved into tmux. Continue in a copy of the conversation? The original keeps running.", "Open a copy" },
             .regroup => .{ if (app.current() != null) "Move this agent to group:" else "Rename this group to:", "Save" },
             .scan => .{ "Hold the QR code of a printed card up to the camera.", "" },
-            .unknown => .{ try std.fmt.allocPrint(app.frame.allocator(), "aim does not know the agent {s}. Copy the command that resumes it? Run it in the folder where the agent worked.", .{app.unknown}), "Copy command" },
         };
         const w: u16 = @min(60, win.width - 4);
         const h: u16 = 9;

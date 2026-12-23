@@ -112,7 +112,7 @@ If `tprint` is on your `PATH`, `aim` asks agents to do this, and has `tprint` pr
 
 To open the agent of a card, run `aim scan`, or press `c` in `aim`, and hold the card up to the camera. The first time, macOS asks whether your terminal may use the camera. Inside tmux, that is the terminal where the tmux server started.
 
-If `aim` does not know the agent, it offers to copy the command that resumes it.
+This also works for agents that `aim` does not know yet, such as those from before you installed its hooks. If Claude Code still has the conversation, `aim` adds it to the list and opens it. Otherwise it tells you that the agent does not exist.
 
 ## Commands
 

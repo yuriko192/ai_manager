@@ -33,7 +33,7 @@ pub fn current(ctx: Ctx) !?Job {
     const pid = std.fmt.parseInt(i64, ctx.env.get("CLAUDE_PID") orelse return null, 10) catch return null;
     const path = try std.fmt.allocPrint(ctx.arena, "{s}/sessions/{d}.json", .{ claude_dir, pid });
     const Session = struct { jobId: []const u8 = "" };
-    const session = read(Session, ctx, path) orelse return null;
+    const session = util.readJson(Session, ctx, ctx.arena, path) orelse return null;
     if (!std.mem.eql(u8, session.jobId, id)) return null;
     return .{ .id = id, .claude_dir = claude_dir };
 }
@@ -54,7 +54,7 @@ pub fn origin(ctx: Ctx, job: Job, session: []const u8) !?Origin {
         }) = .{},
     };
     const path = try std.fs.path.join(ctx.arena, &.{ job.claude_dir, "daemon", "roster.json" });
-    const roster = read(Roster, ctx, path) orelse return null;
+    const roster = util.readJson(Roster, ctx, ctx.arena, path) orelse return null;
     const dispatch = (roster.workers.map.get(job.id) orelse return null).dispatch;
     // After /clear the job holds a new conversation, which continues nothing.
     if (!dispatch.launch.fork or !std.mem.eql(u8, dispatch.sessionId, session)) return null;
@@ -87,9 +87,4 @@ fn isId(id: []const u8) bool {
     if (id.len == 0) return false;
     for (id) |c| if (!std.ascii.isAlphanumeric(c)) return false;
     return true;
-}
-
-fn read(comptime T: type, ctx: Ctx, path: []const u8) ?T {
-    const data = std.Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.arena, .limited(16 << 20)) catch return null;
-    return std.json.parseFromSliceLeaky(T, ctx.arena, data, .{ .ignore_unknown_fields = true }) catch null;
 }
