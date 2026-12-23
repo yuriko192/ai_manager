@@ -1,5 +1,6 @@
 const std = @import("std");
 const agent = @import("agent.zig");
+const settings = @import("settings.zig");
 const util = @import("util.zig");
 const Db = @import("db.zig").Db;
 
@@ -11,6 +12,8 @@ const help =
     \\  aim groups             Print existing groups
     \\  aim register --title <text> [--group <name>] [--summary <text>] [--session <id>]
     \\                         Used by agents to say what they are working on
+    \\  aim hooks install      Add hooks to Claude Code's settings (shows the changes first)
+    \\  aim hooks uninstall    Remove them
     \\  aim hook <event>       Used by the hooks
     \\
 ;
@@ -28,11 +31,16 @@ pub fn main(init: std.process.Init) !void {
 
     const ctx, const db = try open(init);
     defer db.close();
+    const sub: []const u8 = if (args.len > 2) args[2] else "";
 
     if (std.mem.eql(u8, cmd, "register")) {
         try agent.register(ctx, db, args[2..]);
     } else if (std.mem.eql(u8, cmd, "groups")) {
         try agent.printGroups(ctx, db);
+    } else if (std.mem.eql(u8, cmd, "hooks") and std.mem.eql(u8, sub, "install")) {
+        try settings.change(ctx, true, args.len > 3 and std.mem.eql(u8, args[3], "--yes"));
+    } else if (std.mem.eql(u8, cmd, "hooks") and std.mem.eql(u8, sub, "uninstall")) {
+        try settings.change(ctx, false, args.len > 3 and std.mem.eql(u8, args[3], "--yes"));
     } else {
         try std.Io.File.stdout().writeStreamingAll(init.io, help);
         std.process.exit(2);
