@@ -2,6 +2,7 @@ const std = @import("std");
 const agent = @import("agent.zig");
 const settings = @import("settings.zig");
 const util = @import("util.zig");
+const ui = @import("ui.zig");
 const Db = @import("db.zig").Db;
 
 pub const std_options: std.Options = .{ .log_level = .err };
@@ -9,6 +10,8 @@ pub const std_options: std.Options = .{ .log_level = .err };
 const help =
     \\aim: find, open and start AI agents.
     \\
+    \\  aim                    Open the TUI
+    \\  aim list               Print all agents
     \\  aim groups             Print existing groups
     \\  aim register --title <text> [--group <name>] [--summary <text>] [--session <id>]
     \\                         Used by agents to say what they are working on
@@ -33,10 +36,14 @@ pub fn main(init: std.process.Init) !void {
     defer db.close();
     const sub: []const u8 = if (args.len > 2) args[2] else "";
 
-    if (std.mem.eql(u8, cmd, "register")) {
+    if (cmd.len == 0) {
+        try ui.run(ctx, db);
+    } else if (std.mem.eql(u8, cmd, "register")) {
         try agent.register(ctx, db, args[2..]);
     } else if (std.mem.eql(u8, cmd, "groups")) {
         try agent.printGroups(ctx, db);
+    } else if (std.mem.eql(u8, cmd, "list")) {
+        try ui.printList(ctx, db);
     } else if (std.mem.eql(u8, cmd, "hooks") and std.mem.eql(u8, sub, "install")) {
         try settings.change(ctx, true, args.len > 3 and std.mem.eql(u8, args[3], "--yes"));
     } else if (std.mem.eql(u8, cmd, "hooks") and std.mem.eql(u8, sub, "uninstall")) {
