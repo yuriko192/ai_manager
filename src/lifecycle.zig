@@ -1,0 +1,124 @@
+//! Starts and stops agents, for the TUI and for other devices.
+const std = @import("std");
+const background = @import("background.zig");
+const claude = @import("claude.zig");
+const db_mod = @import("db.zig");
+const tmux = @import("tmux.zig");
+const util = @import("util.zig");
+const Agent = db_mod.Agent;
+const Allocator = std.mem.Allocator;
+const Ctx = util.Ctx;
+const Db = db_mod.Db;
+
+/// Whether stopping the agent may interrupt work.
+pub fn interrupts(ctx: Ctx, arena: Allocator, db: Db, a: Agent) !bool {
+    // The list can be a second old.
+    const latest = try db.get(arena, a.id) orelse return true;
+    if (latest.status != .idle or latest.tasks > 0) return true;
+    return util.runsCommand(ctx, arena, latest.pid, latest.pid_start);
+}
+
+/// Returns false if Claude Code could not stop an agent in the background.
+pub fn stop(ctx: Ctx, arena: Allocator, db: Db, a: Agent) !bool {
+    // Closing the tmux session only closes the view of an agent in the background.
+    if (a.job.len > 0 and util.alive(ctx, arena, a.pid, a.pid_start)) {
+        if (!try background.stop(ctx, arena, a.job)) return false;
+    }
+    if (a.tmux.len > 0) {
+        const session = try std.fmt.allocPrint(arena, "={s}", .{a.tmux});
+        _ = try tmux.run(ctx, arena, &.{ "kill-session", "-t", session });
+    } else if (util.alive(ctx, arena, a.pid, a.pid_start)) {
+        try std.posix.kill(@intCast(a.pid), .TERM);
+    }
+    try db.setStatus(a.id, .ended, ctx.now());
+    return true;
+}
+
+pub const Stopped = struct {
+    stopped: usize = 0,
+    /// Those left running, because stopping them may interrupt work.
+    busy: usize = 0,
+    failed: usize = 0,
+};
+
+/// Stops all running agents. `interrupt` includes those whose work it may interrupt.
+pub fn stopAll(ctx: Ctx, arena: Allocator, db: Db, agents: []const Agent, interrupt: bool) !Stopped {
+    var out: Stopped = .{};
+    for (agents) |a| {
+        if (a.status == .ended) continue;
+        if (!interrupt and try interrupts(ctx, arena, db, a)) {
+            out.busy += 1;
+            continue;
+        }
+        // One that cannot be stopped does not keep the others running.
+        if (stop(ctx, arena, db, a) catch false) out.stopped += 1 else out.failed += 1;
+    }
+    return out;
+}
+
+pub const Start = union(enum) {
+    /// `group` is empty to let the agent choose one.
+    blank: struct { folder: []const u8, group: []const u8 },
+    resumed: Agent,
+    forked: Agent,
+    attached: Agent,
+};
+
+pub const Started = union(enum) {
+    ok: struct { id: []const u8, session: []const u8 },
+    /// Why it did not start, for the user.
+    failed: []const u8,
+};
+
+/// How to open an agent that is not in tmux, or null if it runs in another terminal.
+pub fn opening(ctx: Ctx, arena: Allocator, a: Agent) !?Start {
+    if (try background.exists(ctx, arena, a.job)) return .{ .attached = a };
+    return if (a.status == .ended) .{ .resumed = a } else null;
+}
+
+/// Starts Claude in a new tmux session.
+pub fn start(ctx: Ctx, arena: Allocator, db: Db, how: Start) !Started {
+    const now = ctx.now();
+    const id = switch (how) {
+        .resumed, .attached => |a| a.id,
+        else => try util.uuid(ctx.io, arena),
+    };
+    const cwd = switch (how) {
+        .blank => |b| b.folder,
+        .resumed, .forked, .attached => |a| a.cwd,
+    };
+    std.Io.Dir.cwd().access(ctx.io, cwd, .{}) catch
+        return .{ .failed = try std.fmt.allocPrint(arena, "The folder {s} no longer exists.", .{cwd}) };
+
+    const program = try claude.find(ctx, arena) orelse return .{ .failed = "`claude` was not found on your PATH." };
+    const argv: []const []const u8 = switch (how) {
+        .blank => &.{ program, "--session-id", id },
+        .resumed => &.{ program, "--resume", id },
+        .forked => |a| &.{ program, "--resume", a.id, "--fork-session", "--session-id", id },
+        .attached => |a| &.{ program, "attach", a.job },
+    };
+    const session = try tmux.newName(ctx, arena);
+
+    try db.ensure(id, cwd, now);
+    switch (how) {
+        .blank => |b| if (b.group.len > 0) try db.setGroup(id, b.group, true),
+        .resumed, .attached => {},
+        .forked => |a| {
+            try db.exec("UPDATE agents SET title=?2, summary=?3, prompt=?4 WHERE id=?1", .{ id, a.title, a.summary, a.prompt });
+            try db.setGroup(id, a.group, false);
+        },
+    }
+    // An agent that runs in the background only gets a view. Its process and status stay the same.
+    const running = how == .attached and how.attached.status != .ended;
+    if (running)
+        try db.exec("UPDATE agents SET tmux=?2, pane='' WHERE id=?1", .{ id, session })
+    else
+        try db.exec("UPDATE agents SET tmux=?2, pane='', pid=0, status='starting', updated=?3 WHERE id=?1", .{ id, session, now });
+
+    const r = try tmux.create(ctx, arena, session, cwd, argv, null);
+    if (!r.ok) {
+        if (how == .blank or how == .forked) try db.remove(id);
+        return .{ .failed = try std.fmt.allocPrint(arena, "tmux: {s}", .{r.err}) };
+    }
+    return .{ .ok = .{ .id = id, .session = session } };
+}

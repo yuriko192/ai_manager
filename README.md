@@ -121,7 +121,9 @@ aim status     # show whether it is running
 aim logs       # show its last messages. Add -f to follow them
 ```
 
-The server does not start at login. After a crash systemd starts it again. It stops when you log out.
+The server does not start at login. After a crash systemd starts it again. It stops when you log out. Stopping it does not stop the agents.
+
+The server looks for `claude` in the `PATH` of the shell where you ran `make install`. Run that again if `claude` moves to another folder.
 
 If the computer has a firewall, allow TCP port 6969, for example with `sudo ufw allow 6969/tcp`.
 
@@ -143,7 +145,7 @@ This returns the agents, newest first:
 
 - `status` is `starting`, `working`, `needs_input`, `idle` or `ended`.
 - `id` is the session ID of Claude Code. `resume_command` continues the session, and only works in its `folder`. For an agent in the background it is `claude attach …`.
-- `controllable` is true for an agent in tmux. The other addresses only work for those.
+- `controllable` is true for an agent in tmux. The screen and input addresses only work for those.
 - `created` and `updated` are in seconds since 1970.
 - `title` is empty for an agent that did not register, because its title is the start of its prompt. This list never contains prompts.
 
@@ -157,6 +159,18 @@ This types into the agent. Send one of these:
 
 - `{"text":"Add a test"}` types the text and presses Enter. If the text does not show up, `aim` does not press Enter and answers with status 409.
 - `{"key":"escape"}` presses a key: `enter`, `escape`, `up`, `down`, `left`, `right`, `tab`, `shift_tab`, `ctrl_c` or a digit. `enter` and the digits can approve what an agent asks, so they also need the `version` of the screen that the user saw. If the screen has changed since, the answer is status 409.
+
+### `POST /api/agents/<id>/resume`
+
+This continues an ended agent in a new tmux session, like opening it in `aim`. For an agent that is already in tmux it does nothing. For one that still runs outside tmux, the answer is status 409.
+
+### `POST /api/agents/<id>/stop`
+
+This stops an agent, also one outside tmux or in the background. If that may interrupt its work, `aim` does not stop it and answers with status 409. Ask the user, then send `{"interrupt":true}` to stop it anyway.
+
+### `POST /api/agents/stop`
+
+This stops all agents, except those whose work it may interrupt. It returns how many it stopped, left running and could not stop, as `{"stopped":2,"busy":1,"failed":0}`. Send `{"interrupt":true}` to stop the busy ones too.
 
 ### Security
 

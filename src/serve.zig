@@ -1,11 +1,13 @@
 //! A web server, so that other devices can show and control the agents. Each request needs the secret.
 const std = @import("std");
+const lifecycle = @import("lifecycle.zig");
 const remote = @import("remote.zig");
 const secret = @import("secret.zig");
 const ui = @import("ui.zig");
 const util = @import("util.zig");
 const Ctx = util.Ctx;
 const background = @import("background.zig");
+const Agent = @import("db.zig").Agent;
 const Db = @import("db.zig").Db;
 const Status = @import("db.zig").Status;
 const IpAddress = std.Io.net.IpAddress;
@@ -15,6 +17,8 @@ pub const default_port = "6969";
 /// For one connection, so that a client that never finishes cannot hold a thread.
 const time_limit: std.Io.Duration = .fromSeconds(5);
 const max_input = 64 * 1024;
+/// Keeps two requests from resuming the same agent twice.
+var changing: std.Io.Mutex = .init;
 
 /// What other devices get to see. Prompts stay on this computer.
 const PublicAgent = struct {
@@ -170,12 +174,17 @@ fn respond(ctx: Ctx, key: secret.Secret, arena: std.mem.Allocator, request: *std
         if (!reads) return failure(.method_not_allowed, "only GET is allowed");
         return .{ .body = try agentsJson(ctx, arena) };
     }
+    if (std.mem.eql(u8, path, "/api/agents/stop")) {
+        if (method != .POST) return failure(.method_not_allowed, "only POST is allowed");
+        const input = try readInput(StopInput, arena, request) orelse return bad_input;
+        return stopAgents(ctx, arena, input);
+    }
 
     const prefix = "/api/agents/";
     if (!std.mem.startsWith(u8, path, prefix)) return failure(.not_found, "not found");
     var parts = std.mem.splitScalar(u8, path[prefix.len..], '/');
     const id = parts.first();
-    const action = std.meta.stringToEnum(enum { screen, input }, parts.rest()) orelse return failure(.not_found, "not found");
+    const action = std.meta.stringToEnum(enum { screen, input, @"resume", stop }, parts.rest()) orelse return failure(.not_found, "not found");
     switch (action) {
         .screen => {
             if (!reads) return failure(.method_not_allowed, "only GET is allowed");
@@ -185,23 +194,89 @@ fn respond(ctx: Ctx, key: secret.Secret, arena: std.mem.Allocator, request: *std
         },
         .input => {
             if (method != .POST) return failure(.method_not_allowed, "only POST is allowed");
-            var buf: [1024]u8 = undefined;
-            const body = (try request.readerExpectContinue(&buf)).allocRemaining(arena, .limited(max_input)) catch
-                return failure(.bad_request, "cannot read the input");
-            const input = std.json.parseFromSliceLeaky(remote.Input, arena, body, .{}) catch
-                return failure(.bad_request, "bad input");
+            const input = try readInput(remote.Input, arena, request) orelse return bad_input;
             const target = try findTarget(ctx, arena, id) orelse return not_in_tmux;
             remote.send(ctx, arena, target, input) catch |err| return remoteFailure(err);
-            return .{ .body = "{}" };
+            return done;
+        },
+        .@"resume" => {
+            if (method != .POST) return failure(.method_not_allowed, "only POST is allowed");
+            return resumeAgent(ctx, arena, id);
+        },
+        .stop => {
+            if (method != .POST) return failure(.method_not_allowed, "only POST is allowed");
+            const input = try readInput(StopInput, arena, request) orelse return bad_input;
+            return stopAgent(ctx, arena, id, input);
         },
     }
 }
+
+/// Null if the body is not a `T` in JSON. A request without a body counts as an empty object.
+fn readInput(comptime T: type, arena: std.mem.Allocator, request: *std.http.Server.Request) !?T {
+    var body: []const u8 = "";
+    // Without a length, reading would wait until the client closes the connection.
+    if (request.head.content_length != null or request.head.transfer_encoding != .none) {
+        var buf: [1024]u8 = undefined;
+        body = (try request.readerExpectContinue(&buf)).allocRemaining(arena, .limited(max_input)) catch return null;
+    }
+    return std.json.parseFromSliceLeaky(T, arena, if (body.len == 0) "{}" else body, .{}) catch null;
+}
+
+/// Continues an ended agent in tmux. Does nothing if it is there already.
+fn resumeAgent(ctx: Ctx, arena: std.mem.Allocator, id: []const u8) !Reply {
+    try changing.lock(ctx.io);
+    defer changing.unlock(ctx.io);
+    const db = try Db.open(try util.dbPath(arena, ctx.data_dir));
+    defer db.close();
+    const a = try find(ctx, db, arena, id) orelse return no_agent;
+    if (try a.target(arena) != null) return done;
+    if (a.status != .ended) return failure(.conflict, "still running outside tmux");
+    const how = (try lifecycle.opening(ctx, arena, a)).?;
+    switch (try lifecycle.start(ctx, arena, db, how)) {
+        .ok => return done,
+        .failed => |why| {
+            std.log.err("cannot resume an agent: {s}", .{why});
+            return failure(.internal_server_error, "cannot resume");
+        },
+    }
+}
+
+const StopInput = struct {
+    /// The user agreed to interrupt work.
+    interrupt: bool = false,
+};
+
+fn stopAgent(ctx: Ctx, arena: std.mem.Allocator, id: []const u8, input: StopInput) !Reply {
+    try changing.lock(ctx.io);
+    defer changing.unlock(ctx.io);
+    const db = try Db.open(try util.dbPath(arena, ctx.data_dir));
+    defer db.close();
+    const a = try find(ctx, db, arena, id) orelse return no_agent;
+    if (a.status == .ended) return done;
+    if (!input.interrupt and try lifecycle.interrupts(ctx, arena, db, a)) return failure(.conflict, "may interrupt work");
+    if (try lifecycle.stop(ctx, arena, db, a)) return done;
+    std.log.err("Claude Code could not stop an agent in the background", .{});
+    return failure(.internal_server_error, "cannot stop");
+}
+
+fn stopAgents(ctx: Ctx, arena: std.mem.Allocator, input: StopInput) !Reply {
+    try changing.lock(ctx.io);
+    defer changing.unlock(ctx.io);
+    const db = try Db.open(try util.dbPath(arena, ctx.data_dir));
+    defer db.close();
+    const result = try lifecycle.stopAll(ctx, arena, db, try ui.load(ctx, db, arena), input.interrupt);
+    return .{ .body = try std.json.Stringify.valueAlloc(arena, result, .{}) };
+}
+
+const done: Reply = .{ .body = "{}" };
+const bad_input = failure(.bad_request, "bad input");
+const no_agent = failure(.not_found, "no such agent");
 
 const not_in_tmux = failure(.not_found, "no such agent in tmux");
 
 fn remoteFailure(err: anyerror) !Reply {
     return switch (err) {
-        error.BadInput => failure(.bad_request, "bad input"),
+        error.BadInput => bad_input,
         error.ScreenChanged => failure(.conflict, "screen changed"),
         error.NotAccepted => failure(.conflict, "not accepted"),
         // The agent has just ended.
@@ -214,7 +289,12 @@ fn remoteFailure(err: anyerror) !Reply {
 fn findTarget(ctx: Ctx, arena: std.mem.Allocator, id: []const u8) !?[]const u8 {
     const db = try Db.open(try util.dbPath(arena, ctx.data_dir));
     defer db.close();
-    for (try ui.load(ctx, db, arena)) |a| if (std.mem.eql(u8, a.id, id)) return a.target(arena);
+    const a = try find(ctx, db, arena, id) orelse return null;
+    return a.target(arena);
+}
+
+fn find(ctx: Ctx, db: Db, arena: std.mem.Allocator, id: []const u8) !?Agent {
+    for (try ui.load(ctx, db, arena)) |a| if (std.mem.eql(u8, a.id, id)) return a;
     return null;
 }
 

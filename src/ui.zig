@@ -1,11 +1,10 @@
 const std = @import("std");
 const vaxis = @import("vaxis");
 const ansi = @import("ansi.zig");
-const background = @import("background.zig");
 const db_mod = @import("db.zig");
 const folders = @import("folders.zig");
+const lifecycle = @import("lifecycle.zig");
 const settings = @import("settings.zig");
-const claude_program = @import("claude.zig");
 const tmux = @import("tmux.zig");
 const util = @import("util.zig");
 const Agent = db_mod.Agent;
@@ -612,12 +611,11 @@ const App = struct {
             .open => {
                 const a = app.current() orelse return app.toggleGroup();
                 if (try a.target(app.data.allocator())) |target| return app.enter(target, a.tmux);
-                if (try background.exists(app.ctx, app.data.allocator(), a.job)) return app.start(.{ .attached = a });
-                if (a.status != .ended) {
+                const how = try lifecycle.opening(app.ctx, app.data.allocator(), a) orelse {
                     app.dialog = .fork;
                     return;
-                }
-                try app.start(.{ .resumed = a });
+                };
+                try app.start(how);
             },
             .new => {
                 const arena = app.data.allocator();
@@ -671,7 +669,7 @@ const App = struct {
                         else if (!folders.isFolder(app.ctx, path))
                             try std.fmt.allocPrint(arena, "There is no folder {s}", .{path})
                         else if (std.Io.Dir.cwd().access(app.ctx.io, path, .{ .execute = true })) |_|
-                            return app.start(.{ .blank = path })
+                            return app.start(.{ .blank = .{ .folder = path, .group = if (app.near()) |a| a.group else "" } })
                         else |_|
                             try std.fmt.allocPrint(arena, "You are not allowed to use {s}", .{path});
                         app.say("{s}", .{problem});
@@ -696,17 +694,12 @@ const App = struct {
         try app.reload();
     }
 
-    /// Whether stopping the agent may interrupt work.
     fn interrupts(app: *App, a: Agent) !bool {
-        const arena = app.data.allocator();
-        // The list can be a second old.
-        const latest = try app.db.get(arena, a.id) orelse return true;
-        if (latest.status != .idle or latest.tasks > 0) return true;
-        return util.runsCommand(app.ctx, arena, latest.pid, latest.pid_start);
+        return lifecycle.interrupts(app.ctx, app.data.allocator(), app.db, a);
     }
 
     fn stop(app: *App, a: Agent) !void {
-        if (!try app.end(a)) return app.say("Claude Code could not stop this agent.", .{});
+        if (!try lifecycle.stop(app.ctx, app.data.allocator(), app.db, a)) return app.say("Claude Code could not stop this agent.", .{});
         app.say("Stopped. Open it again to resume the conversation.", .{});
         try app.reload();
     }
@@ -714,38 +707,14 @@ const App = struct {
     /// Stops every agent whose work is not interrupted by it, also those that are not
     /// visible because of the search or a folded group.
     fn stopIdle(app: *App) !void {
-        var stopped: usize = 0;
-        var failed: usize = 0;
-        for (app.agents) |a| {
-            if (a.status == .ended or try app.interrupts(a)) continue;
-            // One that cannot be stopped does not keep the others running.
-            if (app.end(a) catch false) stopped += 1 else failed += 1;
-        }
-        if (failed > 0) {
-            app.say("Stopped idle agents: {d}. Could not stop: {d}.", .{ stopped, failed });
-        } else if (stopped > 0) {
-            app.say("Stopped idle agents: {d}. Open one again to resume its conversation.", .{stopped});
+        const r = try lifecycle.stopAll(app.ctx, app.data.allocator(), app.db, app.agents, false);
+        if (r.failed > 0) {
+            app.say("Stopped idle agents: {d}. Could not stop: {d}.", .{ r.stopped, r.failed });
+        } else if (r.stopped > 0) {
+            app.say("Stopped idle agents: {d}. Open one again to resume its conversation.", .{r.stopped});
         } else app.say("There are no idle agents to stop.", .{});
         try app.reload();
     }
-
-    /// Returns false if Claude Code could not stop an agent in the background.
-    fn end(app: *App, a: Agent) !bool {
-        // Closing the tmux session only closes the view of an agent in the background.
-        if (a.job.len > 0 and util.alive(app.ctx, app.data.allocator(), a.pid, a.pid_start)) {
-            if (!try background.stop(app.ctx, app.data.allocator(), a.job)) return false;
-        }
-        if (a.tmux.len > 0) {
-            const session = try std.fmt.allocPrint(app.data.allocator(), "={s}", .{a.tmux});
-            _ = try tmux.run(app.ctx, app.data.allocator(), &.{ "kill-session", "-t", session });
-        } else if (util.alive(app.ctx, app.data.allocator(), a.pid, a.pid_start)) {
-            try std.posix.kill(@intCast(a.pid), .TERM);
-        }
-        try app.db.setStatus(a.id, .ended, app.ctx.now());
-        return true;
-    }
-
-    const Start = union(enum) { blank: []const u8, resumed: Agent, forked: Agent, attached: Agent };
 
     /// The selected agent, or the first one of the selected group.
     fn near(app: *App) ?Agent {
@@ -753,56 +722,15 @@ const App = struct {
     }
 
     /// Starts Claude in a new tmux session and opens it.
-    fn start(app: *App, how: Start) !void {
-        const ctx = app.ctx;
+    fn start(app: *App, how: lifecycle.Start) !void {
         const arena = app.data.allocator();
-        const now = ctx.now();
-        const fresh = try util.uuid(ctx.io, arena);
-
-        const id = switch (how) {
-            .resumed, .attached => |a| a.id,
-            else => fresh,
+        const started = switch (try lifecycle.start(app.ctx, arena, app.db, how)) {
+            .ok => |ok| ok,
+            .failed => |why| return app.say("{s}", .{why}),
         };
-        const cwd = switch (how) {
-            .blank => |path| path,
-            .resumed, .forked, .attached => |a| a.cwd,
-        };
-        std.Io.Dir.cwd().access(ctx.io, cwd, .{}) catch
-            return app.say("The folder {s} no longer exists.", .{cwd});
-
-        const claude = try claude_program.find(ctx, arena) orelse return app.say("`claude` was not found on your PATH.", .{});
-        const argv: []const []const u8 = switch (how) {
-            .blank => &.{ claude, "--session-id", id },
-            .resumed => &.{ claude, "--resume", id },
-            .forked => |a| &.{ claude, "--resume", a.id, "--fork-session", "--session-id", id },
-            .attached => |a| &.{ claude, "attach", a.job },
-        };
-        const session = try tmux.newName(ctx, arena);
-
-        try app.db.ensure(id, cwd, now);
-        switch (how) {
-            .blank => if (app.near()) |a| if (a.group.len > 0) try app.db.setGroup(id, a.group, true),
-            .resumed, .attached => {},
-            .forked => |a| {
-                try app.db.exec("UPDATE agents SET title=?2, summary=?3, prompt=?4 WHERE id=?1", .{ id, a.title, a.summary, a.prompt });
-                try app.db.setGroup(id, a.group, false);
-            },
-        }
-        // An agent that runs in the background only gets a view. Its process and status stay the same.
-        const running = how == .attached and how.attached.status != .ended;
-        if (running)
-            try app.db.exec("UPDATE agents SET tmux=?2, pane='' WHERE id=?1", .{ id, session })
-        else
-            try app.db.exec("UPDATE agents SET tmux=?2, pane='', pid=0, status='starting', updated=?3 WHERE id=?1", .{ id, session, now });
-
-        const r = try tmux.create(ctx, arena, session, cwd, argv, null);
-        if (!r.ok) {
-            if (how == .blank or how == .forked) try app.db.remove(id);
-            return app.say("tmux: {s}", .{r.err});
-        }
         app.selected_key.clearRetainingCapacity();
-        try app.selected_key.appendSlice(ctx.gpa, id);
-        try app.enter(try std.fmt.allocPrint(arena, "={s}:", .{session}), session);
+        try app.selected_key.appendSlice(app.ctx.gpa, started.id);
+        try app.enter(try std.fmt.allocPrint(arena, "={s}:", .{started.session}), started.session);
     }
 
     /// Shows an agent: attaches to it, or switches to it if aim runs in tmux.
