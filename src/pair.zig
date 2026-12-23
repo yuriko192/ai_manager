@@ -52,8 +52,13 @@ fn pair(ctx: Ctx, db: Db, args: []const [:0]const u8) !bool {
     try db.addPairing(.{ .code_hash = &code_hash, .expires = expires, .pid = pid, .pid_start = process.start, .device = 0 });
     defer db.removePairing(&code_hash) catch {};
 
-    try showCode(ctx, server, code);
-    const id = try waitForDevice(ctx, db, &code_hash, expires) orelse {
+    const scanned = scan: {
+        const screen = try CodeScreen.open(ctx);
+        defer screen.close(ctx);
+        try showCode(ctx, server, code);
+        break :scan try waitForDevice(ctx, db, &code_hash, expires);
+    };
+    const id = scanned orelse {
         try ctx.print("The code has expired. Run `aim pair` again for a new one.\n", .{});
         return false;
     };
@@ -61,7 +66,7 @@ fn pair(ctx: Ctx, db: Db, args: []const [:0]const u8) !bool {
         if (d.id == id) break d;
     } else return error.NoSuchDevice;
     const number = signature.checkNumber(device.secret);
-    try ctx.print("\nPair with {s}, which shows {d:0>3} {d:0>3}? [y/N] ", .{ device.name, number / 1000, number % 1000 });
+    try ctx.print("Pair with {s}, which shows {d:0>3} {d:0>3}? [y/N] ", .{ device.name, number / 1000, number % 1000 });
     if (!try userAgrees(ctx)) {
         try ctx.print("Not paired\n", .{});
         return false;
@@ -155,18 +160,61 @@ fn removeOldPairings(ctx: Ctx, db: Db) !void {
     }
 }
 
+/// The terminal's second screen, which is gone after closing it. So the code disappears once a device has used it,
+/// and does not stay in the scrollback.
+const CodeScreen = struct {
+    const enter = "\x1b[?1049h\x1b[H";
+    const leave = "\x1b[?1049l";
+    /// These would end aim while the terminal still shows the second screen.
+    const ending = [_]std.posix.SIG{ .INT, .TERM, .HUP, .QUIT };
+
+    old: [ending.len]std.posix.Sigaction,
+    old_pause: std.posix.Sigaction,
+
+    fn open(ctx: Ctx) !CodeScreen {
+        var screen: CodeScreen = undefined;
+        // With RESETHAND, the second signal has its normal effect.
+        const end: std.posix.Sigaction = .{
+            .handler = .{ .handler = leaveAndEnd },
+            .mask = std.posix.sigemptyset(),
+            .flags = std.posix.SA.RESETHAND,
+        };
+        for (ending, &screen.old) |sig, *old| std.posix.sigaction(sig, &end, old);
+        const ignore: std.posix.Sigaction = .{
+            .handler = .{ .handler = std.posix.SIG.IGN },
+            .mask = std.posix.sigemptyset(),
+            .flags = 0,
+        };
+        std.posix.sigaction(.TSTP, &ignore, &screen.old_pause);
+        errdefer screen.close(ctx);
+        try ctx.print(enter, .{});
+        return screen;
+    }
+
+    fn close(screen: CodeScreen, ctx: Ctx) void {
+        ctx.print(leave, .{}) catch {};
+        for (ending, &screen.old) |sig, *old| std.posix.sigaction(sig, old, null);
+        std.posix.sigaction(.TSTP, &screen.old_pause, null);
+    }
+
+    fn leaveAndEnd(sig: std.posix.SIG) callconv(.c) void {
+        _ = std.c.write(std.posix.STDOUT_FILENO, leave, leave.len);
+        std.posix.raise(sig) catch {};
+    }
+};
+
 fn showCode(ctx: Ctx, server: []const u8, code: []const u8) !void {
     const print = try tls.fingerprint(ctx);
     var key_buf: [base64.calcSize(print.len)]u8 = undefined;
     const link = try std.fmt.allocPrint(ctx.arena, "aim://pair?server={s}&key={s}&code={s}", .{ server, base64.encode(&key_buf, &print), code });
     const drawing = try qr.draw(ctx.arena, link);
-    try ctx.print("\n{s}\n", .{drawing.text});
+    try ctx.print("{s}\n", .{drawing.text});
     if (terminalSize()) |size| {
         // The rows below the code are for the text.
         if (size.col < drawing.columns or size.row < drawing.rows + 6)
             try ctx.print("This window is too small for the code. Make it at least {d} by {d} and run `aim pair` again, or use the link.\n", .{ drawing.columns, drawing.rows + 6 });
     }
-    try ctx.print("Scan this in the app, or paste this link there:\n{s}\nIt works once, for {d} minutes, while this command runs. Anyone who sees it can ask to pair.\n", .{ link, time_limit / 60 });
+    try ctx.print("Scan this in the app, or paste this link there:\n{s}\nIt works once, for {d} minutes, while this command runs. Anyone who sees it can ask to pair.", .{ link, time_limit / 60 });
 }
 
 fn terminalSize() ?std.posix.winsize {

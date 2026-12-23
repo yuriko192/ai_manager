@@ -141,7 +141,7 @@ Each device needs to be paired once. Run this in a terminal:
 aim pair
 ```
 
-It starts the server if needed and shows a QR code. Scan it in the app, or paste the link below it there. The app then shows a number of 6 digits. If the terminal shows the same number, answer `y`.
+It starts the server if needed and shows a QR code. Scan it in the app, or paste the link below it there. The code then disappears, and the app shows a number of 6 digits. If the terminal shows the same number, answer `y`.
 
 The code works once, for 5 minutes, and only while `aim pair` runs. Do not show it to others.
 
