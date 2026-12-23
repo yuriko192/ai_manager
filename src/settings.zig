@@ -15,7 +15,7 @@ pub fn installed(ctx: Ctx) bool {
 }
 
 fn settingsPath(ctx: Ctx) ![]const u8 {
-    return std.fs.path.join(ctx.arena, &.{ try ctx.claudeDir(), "settings.json" });
+    return std.fs.path.join(ctx.arena, &.{ try ctx.claudeDir(ctx.arena), "settings.json" });
 }
 
 pub fn change(ctx: Ctx, add: bool, yes: bool) !void {

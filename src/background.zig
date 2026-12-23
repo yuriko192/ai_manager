@@ -70,7 +70,7 @@ pub fn origin(ctx: Ctx, job: Job, session: []const u8) !?Origin {
 /// Whether `claude attach` can open the job. It also starts a stopped one again.
 pub fn exists(ctx: Ctx, arena: Allocator, job: []const u8) !bool {
     if (!isId(job)) return false;
-    const path = try std.fs.path.join(arena, &.{ try ctx.claudeDir(), "jobs", job, "state.json" });
+    const path = try std.fs.path.join(arena, &.{ try ctx.claudeDir(arena), "jobs", job, "state.json" });
     std.Io.Dir.cwd().access(ctx.io, path, .{}) catch return false;
     return true;
 }

@@ -25,9 +25,9 @@ pub const Ctx = struct {
         return ctx.env.get("HOME") orelse error.NoHome;
     }
 
-    pub fn claudeDir(ctx: Ctx) ![]const u8 {
+    pub fn claudeDir(ctx: Ctx, arena: std.mem.Allocator) ![]const u8 {
         if (ctx.env.get("CLAUDE_CONFIG_DIR")) |d| if (d.len > 0) return d;
-        return std.fs.path.join(ctx.arena, &.{ try ctx.home(), ".claude" });
+        return std.fs.path.join(arena, &.{ try ctx.home(), ".claude" });
     }
 };
 
