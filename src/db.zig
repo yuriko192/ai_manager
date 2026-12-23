@@ -64,6 +64,13 @@ pub const Agent = struct {
     pub fn displayTitle(a: Agent) []const u8 {
         return if (a.title.len > 0) a.title else "New agent";
     }
+
+    /// The tmux target of a running agent, or null if it is not in tmux.
+    pub fn target(a: Agent, arena: std.mem.Allocator) !?[]const u8 {
+        if (a.tmux.len > 0) return try std.fmt.allocPrint(arena, "={s}:", .{a.tmux});
+        if (a.pane.len > 0) return a.pane;
+        return null;
+    }
 };
 
 const columns = "id,cwd,title,grp,summary,prompt,status,registered,tmux,pane,pid,pid_start,created,updated";

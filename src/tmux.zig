@@ -51,8 +51,20 @@ fn folderArg(arena: std.mem.Allocator, path: []const u8) ![]const u8 {
     return std.fmt.allocPrint(arena, "{s}\\;", .{s[0 .. s.len - 1]});
 }
 
-/// Creates a detached session that runs `argv` directly.
-pub fn create(ctx: Ctx, arena: std.mem.Allocator, name: []const u8, cwd: []const u8, argv: []const []const u8) !Result {
+pub fn newName(ctx: Ctx, arena: std.mem.Allocator) ![]const u8 {
+    return std.fmt.allocPrint(arena, "aim-{s}", .{(try util.uuid(ctx.io, arena))[0..8]});
+}
+
+/// Creates a detached session that runs `argv` directly. `env` holds variables for
+/// it, because tmux otherwise uses those from when its server started.
+pub fn create(
+    ctx: Ctx,
+    arena: std.mem.Allocator,
+    name: []const u8,
+    cwd: []const u8,
+    argv: []const []const u8,
+    env_map: ?*const std.process.Environ.Map,
+) !Result {
     const target = try std.fmt.allocPrint(arena, "={s}:", .{name});
     const folder = try folderArg(arena, cwd);
     const env = try std.fmt.allocPrint(arena, "AIM_SESSION={s}", .{name});
@@ -61,16 +73,21 @@ pub fn create(ctx: Ctx, arena: std.mem.Allocator, name: []const u8, cwd: []const
     // session starts with a placeholder that is replaced once options are set.
     var args: std.ArrayList([]const u8) = .empty;
     try args.appendSlice(arena, &.{
-        "new-session", "-d",            "-s",         name,        "-c",         folder, "-x",             "200",         "-y",                              "50",           "-e",         env,  "sleep 60",   ";",
-        "set-option",  "-t",            target,       "key-table", table,        ";",    "set-option",     "-t",          target,                            "mouse",        "on",         ";",  "set-option", "-t",
-        target,        "history-limit", "50000",      ";",         "set-option", "-t",   target,           "status-left", "#[reverse] < Back #[noreverse] ", ";",            "set-option", "-t", target,       "status-left-length",
+        "new-session", "-d",            "-s",         name,        "-c",         folder, "-x",             "200",         "-y",                              "50",    "-e",         env,  "sleep 60",   ";",
+        "set-option",  "-t",            target,       "key-table", table,        ";",    "set-option",     "-t",          target,                            "mouse", "on",         ";",  "set-option", "-t",
+        target,        "history-limit", "50000",      ";",         "set-option", "-t",   target,           "status-left", "#[reverse] < Back #[noreverse] ", ";",     "set-option", "-t", target,       "status-left-length",
         "20",          ";",
         // Keep the error visible if the agent fails to start.
-                    "set-option", "-w",        "-t",         target, "remain-on-exit", "failed",      ";",                               "respawn-pane", "-k",         "-t", target,       "-c",
-        folder,        "--",
+                    "set-option", "-w",        "-t",         target, "remain-on-exit", "failed",
     });
-    try args.appendSlice(arena, argv);
-    const r = try run(ctx, arena, args.items);
+    var r = try run(ctx, arena, args.items);
+    if (r.ok) {
+        if (env_map) |map| try setEnvironment(ctx, arena, target, map);
+        args.clearRetainingCapacity();
+        try args.appendSlice(arena, &.{ "respawn-pane", "-k", "-t", target, "-c", folder, "--" });
+        try args.appendSlice(arena, argv);
+        r = try run(ctx, arena, args.items);
+    }
     if (r.ok) {
         try applyKeys(ctx, arena);
     } else {
@@ -129,16 +146,46 @@ pub fn applyKeys(ctx: Ctx, arena: std.mem.Allocator) !void {
             try conf.print(arena, "set-option -as terminal-features ',{s}'\n", .{want});
     }
 
+    _ = try runWithInput(ctx, &.{ "source-file", "-" }, conf.items);
+}
+
+/// Returns whether the command succeeded.
+fn runWithInput(ctx: Ctx, comptime args: []const []const u8, input: []const u8) !bool {
     var child = try std.process.spawn(ctx.io, .{
-        .argv = &.{ "tmux", "source-file", "-" },
+        .argv = &[_][]const u8{"tmux"} ++ args,
         .stdin = .pipe,
         .stdout = .ignore,
         .stderr = .ignore,
     });
-    child.stdin.?.writeStreamingAll(ctx.io, conf.items) catch {};
+    child.stdin.?.writeStreamingAll(ctx.io, input) catch {};
     child.stdin.?.close(ctx.io);
     child.stdin = null;
-    _ = try child.wait(ctx.io);
+    const term = try child.wait(ctx.io);
+    return term.success();
+}
+
+/// Sends the variables through a pipe, because other programs can read arguments
+/// and the variables may hold secrets.
+fn setEnvironment(ctx: Ctx, arena: std.mem.Allocator, target: []const u8, map: *const std.process.Environ.Map) !void {
+    // These describe the terminal or the shell. tmux sets its own.
+    const skip = [_][]const u8{ "AIM_SESSION", "COLUMNS", "LINES", "OLDPWD", "PWD", "SHLVL", "TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TMUX", "TMUX_PANE", "_" };
+    var conf: std.ArrayList(u8) = .empty;
+    outer: for (map.keys(), map.values()) |key, value| {
+        for (skip) |s| if (std.mem.eql(u8, s, key)) continue :outer;
+        for (key) |c| if (!std.ascii.isAlphanumeric(c) and c != '_') continue :outer;
+        // Nothing is special between single quotes, except the quote itself.
+        const quoted = try std.mem.replaceOwned(u8, arena, value, "'", "'\"'\"'");
+        try conf.print(arena, "set-environment -t '{s}' {s} '{s}'\n", .{ target, key, quoted });
+    }
+    _ = try runWithInput(ctx, &.{ "source-file", "-" }, conf.items);
+}
+
+/// Pastes the text at once, so that its line breaks do not act as Enter. Only one
+/// call at a time.
+pub fn paste(ctx: Ctx, arena: std.mem.Allocator, target: []const u8, text: []const u8) !void {
+    if (!try runWithInput(ctx, &.{ "load-buffer", "-b", "aim-input", "-" }, text)) return error.TmuxFailed;
+    const r = try run(ctx, arena, &.{ "paste-buffer", "-p", "-d", "-b", "aim-input", "-t", target });
+    if (!r.ok) return error.TmuxFailed;
 }
 
 /// The visible part of a pane with colours, scrolled back by `back` lines.

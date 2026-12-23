@@ -1,5 +1,6 @@
 const std = @import("std");
 const agent = @import("agent.zig");
+const claude = @import("claude.zig");
 const daemon = @import("daemon.zig");
 const serve = @import("serve.zig");
 const settings = @import("settings.zig");
@@ -15,6 +16,9 @@ const help =
     \\  aim                    Open the TUI
     \\  aim list               Print all agents
     \\  aim groups             Print existing groups
+    \\
+    \\  aim claude [...]       Start Claude Code so that aim and other devices can control it.
+    \\                         Takes the options of Claude Code
     \\
     \\  aim start              Let other devices read the agents: start the web server in the background
     \\  aim stop               Stop it
@@ -57,6 +61,8 @@ pub fn main(init: std.process.Init) !void {
         try ui.printList(ctx, db);
     } else if (std.mem.eql(u8, cmd, "serve")) {
         try serve.run(ctx, args[2..]);
+    } else if (std.mem.eql(u8, cmd, "claude")) {
+        try claude.run(ctx, args[2..]);
     } else if (std.meta.stringToEnum(daemon.Command, cmd)) |command| {
         try daemon.run(ctx, command, args[2..]);
     } else if (std.mem.eql(u8, cmd, "hooks") and std.mem.eql(u8, sub, "install")) {

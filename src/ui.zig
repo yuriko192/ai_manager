@@ -4,6 +4,7 @@ const ansi = @import("ansi.zig");
 const db_mod = @import("db.zig");
 const folders = @import("folders.zig");
 const settings = @import("settings.zig");
+const claude_program = @import("claude.zig");
 const tmux = @import("tmux.zig");
 const util = @import("util.zig");
 const Agent = db_mod.Agent;
@@ -343,19 +344,12 @@ const App = struct {
         };
     }
 
-    /// The tmux target of a running agent, or null if it is not in tmux.
-    fn tmuxTarget(arena: std.mem.Allocator, a: Agent) !?[]const u8 {
-        if (a.tmux.len > 0) return try std.fmt.allocPrint(arena, "={s}:", .{a.tmux});
-        if (a.pane.len > 0) return a.pane;
-        return null;
-    }
-
     fn refreshPreview(app: *App) void {
         _ = app.preview.reset(.retain_capacity);
         app.preview_text = "";
         const arena = app.preview.allocator();
         const a = app.current() orelse return;
-        const target = (tmuxTarget(arena, a) catch return) orelse return;
+        const target = (a.target(arena) catch return) orelse return;
         app.preview_text = tmux.capture(app.ctx, arena, target, app.preview_back) catch "";
     }
 
@@ -615,7 +609,7 @@ const App = struct {
             .cancel => app.dialog = .none,
             .open => {
                 const a = app.current() orelse return app.toggleGroup();
-                if (try tmuxTarget(app.data.allocator(), a)) |target| return app.enter(target, a.tmux);
+                if (try a.target(app.data.allocator())) |target| return app.enter(target, a.tmux);
                 if (a.status != .ended) {
                     app.dialog = .fork;
                     return;
@@ -731,13 +725,13 @@ const App = struct {
         std.Io.Dir.cwd().access(ctx.io, cwd, .{}) catch
             return app.say("The folder {s} no longer exists.", .{cwd});
 
-        const claude = try findClaude(ctx, arena) orelse return app.say("`claude` was not found on your PATH.", .{});
+        const claude = try claude_program.find(ctx, arena) orelse return app.say("`claude` was not found on your PATH.", .{});
         const argv: []const []const u8 = switch (how) {
             .blank => &.{ claude, "--session-id", id },
             .resumed => &.{ claude, "--resume", id },
             .forked => |a| &.{ claude, "--resume", a.id, "--fork-session", "--session-id", id },
         };
-        const session = try std.fmt.allocPrint(arena, "aim-{s}", .{(try util.uuid(ctx.io, arena))[0..8]});
+        const session = try tmux.newName(ctx, arena);
 
         try app.db.ensure(id, cwd, now);
         switch (how) {
@@ -750,7 +744,7 @@ const App = struct {
         }
         try app.db.exec("UPDATE agents SET tmux=?2, pane='', pid=0, status='starting', updated=?3 WHERE id=?1", .{ id, session, now });
 
-        const r = try tmux.create(ctx, arena, session, cwd, argv);
+        const r = try tmux.create(ctx, arena, session, cwd, argv, null);
         if (!r.ok) {
             if (how != .resumed) try app.db.remove(id);
             return app.say("tmux: {s}", .{r.err});
@@ -758,16 +752,6 @@ const App = struct {
         app.selected_key.clearRetainingCapacity();
         try app.selected_key.appendSlice(ctx.gpa, id);
         try app.enter(try std.fmt.allocPrint(arena, "={s}:", .{session}), session);
-    }
-
-    fn findClaude(ctx: Ctx, arena: std.mem.Allocator) !?[]const u8 {
-        var dirs = std.mem.tokenizeScalar(u8, ctx.env.get("PATH") orelse "", ':');
-        while (dirs.next()) |dir| {
-            const path = try std.fs.path.join(arena, &.{ dir, "claude" });
-            std.Io.Dir.cwd().access(ctx.io, path, .{ .execute = true }) catch continue;
-            return path;
-        }
-        return null;
     }
 
     /// Shows an agent: attaches to it, or switches to it if aim runs in tmux.
