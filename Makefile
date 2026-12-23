@@ -22,6 +22,7 @@ install:
 	install -Dm755 zig-out/bin/aim "$(DESTDIR)$(PREFIX)/bin/aim"
 	mkdir -p "$(DESTDIR)$(PREFIX)/share/systemd/user"
 	sed -e 's|@APP@|$(PREFIX)/bin/aim|' -e 's|@HOST@|$(HOST)|' -e 's|@PORT@|$(PORT)|' \
+		-e 's|@PATH@|$(subst %,%%,$(PATH))|' \
 		scripts/aim.service > "$(DESTDIR)$(PREFIX)/share/systemd/user/aim.service"
 	"$(PREFIX)/bin/aim" secret > /dev/null
 	systemctl --user daemon-reload
