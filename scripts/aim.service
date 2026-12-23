@@ -1,6 +1,6 @@
 # `make install` fills in the @...@ values. Without an [Install] section it cannot be set to start at login.
 [Unit]
-Description=aim web server, which shows AI agents to other devices
+Description=aim web server, which lets other devices show and control AI agents
 StartLimitIntervalSec=60
 StartLimitBurst=3
 

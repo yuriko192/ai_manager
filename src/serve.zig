@@ -1,5 +1,7 @@
-//! A read-only web server, so that other devices can show the agents.
+//! A web server, so that other devices can show and control the agents. Each request needs the secret.
 const std = @import("std");
+const remote = @import("remote.zig");
+const secret = @import("secret.zig");
 const ui = @import("ui.zig");
 const util = @import("util.zig");
 const Ctx = util.Ctx;
@@ -11,6 +13,7 @@ pub const default_host = "0.0.0.0";
 pub const default_port = "6969";
 /// For one connection, so that a client that never finishes cannot hold a thread.
 const time_limit: std.Io.Duration = .fromSeconds(5);
+const max_input = 64 * 1024;
 
 /// What other devices get to see. Prompts stay on this computer.
 const PublicAgent = struct {
@@ -25,6 +28,8 @@ const PublicAgent = struct {
     /// Continues the session. Only works in its folder.
     resume_command: []const u8,
     folder: []const u8,
+    /// Whether the agent runs in tmux, so that its screen can be shown and typed into.
+    controllable: bool,
     /// In seconds since 1970.
     created: i64,
     updated: i64,
@@ -46,6 +51,10 @@ pub fn run(ctx: Ctx, args: []const [:0]const u8) !void {
         error.InvalidHost => "the host must be an IP address",
         error.InvalidPort => "the port must be a number up to 65535",
     });
+    const key = secret.loadOrCreate(ctx) catch |err| {
+        try ctx.print("aim serve: cannot read the secret in {s}: {s}\n", .{ try secret.path(ctx), @errorName(err) });
+        std.process.exit(1);
+    };
     if (isTaken(ctx, address)) return cannotListen(ctx, address, error.AddressInUse);
     // Without this, the port stays blocked for a minute after a restart.
     var server = address.listen(ctx.io, .{ .reuse_address = true }) catch |err| return cannotListen(ctx, address, err);
@@ -63,7 +72,7 @@ pub fn run(ctx: Ctx, args: []const [:0]const u8) !void {
                 continue;
             },
         };
-        connections.concurrent(ctx.io, handle, .{ ctx, stream }) catch stream.close(ctx.io);
+        connections.concurrent(ctx.io, handle, .{ ctx, key, stream }) catch stream.close(ctx.io);
     }
 }
 
@@ -102,19 +111,19 @@ fn usage(ctx: Ctx, msg: []const u8) !void {
     std.process.exit(2);
 }
 
-fn handle(ctx: Ctx, stream: std.Io.net.Stream) std.Io.Cancelable!void {
+fn handle(ctx: Ctx, key: secret.Secret, stream: std.Io.net.Stream) std.Io.Cancelable!void {
     defer stream.close(ctx.io);
     const Done = union(enum) { answered: void, too_slow: std.Io.Cancelable!void };
     var buf: [2]Done = undefined;
     var first: std.Io.Select(Done) = .init(ctx.io, &buf);
     defer first.cancelDiscard();
     first.concurrent(.too_slow, std.Io.sleep, .{ ctx.io, time_limit, .awake }) catch return;
-    first.concurrent(.answered, answer, .{ ctx, stream }) catch return;
+    first.concurrent(.answered, answer, .{ ctx, key, stream }) catch return;
     _ = try first.await();
 }
 
 /// Errors only end this connection. The client may be gone, or not speak HTTP.
-fn answer(ctx: Ctx, stream: std.Io.net.Stream) void {
+fn answer(ctx: Ctx, key: secret.Secret, stream: std.Io.net.Stream) void {
     var in_buf: [8192]u8 = undefined;
     var out_buf: [8192]u8 = undefined;
     var reader = stream.reader(ctx.io, &in_buf);
@@ -124,30 +133,88 @@ fn answer(ctx: Ctx, stream: std.Io.net.Stream) void {
 
     var arena: std.heap.ArenaAllocator = .init(ctx.gpa);
     defer arena.deinit();
-    const path = std.mem.sliceTo(request.head.target, '?');
-    var status: std.http.Status = .ok;
-    var body: []const u8 = undefined;
-    if (!std.mem.eql(u8, path, "/api/agents")) {
-        status = .not_found;
-        body = "{\"error\":\"not found\"}";
-    } else if (request.head.method != .GET and request.head.method != .HEAD) {
-        status = .method_not_allowed;
-        body = "{\"error\":\"only GET is allowed\"}";
-    } else {
-        body = agentsJson(ctx, arena.allocator()) catch |err| blk: {
-            std.log.err("cannot read the agents: {s}", .{@errorName(err)});
-            status = .internal_server_error;
-            break :blk "{\"error\":\"cannot read the agents\"}";
-        };
-    }
-    request.respond(body, .{
-        .status = status,
+    const reply = respond(ctx, key, arena.allocator(), &request) catch |err| blk: {
+        std.log.err("cannot answer {s}", .{@errorName(err)});
+        break :blk failure(.internal_server_error, "internal error");
+    };
+    request.respond(reply.body, .{
+        .status = reply.status,
         .keep_alive = false,
         .extra_headers = &.{
             .{ .name = "content-type", .value = "application/json" },
             .{ .name = "cache-control", .value = "no-store" },
         },
     }) catch {};
+}
+
+const Reply = struct { status: std.http.Status = .ok, body: []const u8 };
+
+fn failure(status: std.http.Status, comptime message: []const u8) Reply {
+    return .{ .status = status, .body = "{\"error\":\"" ++ message ++ "\"}" };
+}
+
+fn respond(ctx: Ctx, key: secret.Secret, arena: std.mem.Allocator, request: *std.http.Server.Request) !Reply {
+    var allowed = false;
+    var headers = request.iterateHeaders();
+    while (headers.next()) |h| {
+        if (std.ascii.eqlIgnoreCase(h.name, secret.header)) allowed = secret.matches(key, h.value);
+    }
+    if (!allowed) return failure(.unauthorized, "missing or wrong secret");
+
+    // Reading the body reuses the memory of the head.
+    const path = try arena.dupe(u8, std.mem.sliceTo(request.head.target, '?'));
+    const method = request.head.method;
+    const reads = method == .GET or method == .HEAD;
+    if (std.mem.eql(u8, path, "/api/agents")) {
+        if (!reads) return failure(.method_not_allowed, "only GET is allowed");
+        return .{ .body = try agentsJson(ctx, arena) };
+    }
+
+    const prefix = "/api/agents/";
+    if (!std.mem.startsWith(u8, path, prefix)) return failure(.not_found, "not found");
+    var parts = std.mem.splitScalar(u8, path[prefix.len..], '/');
+    const id = parts.first();
+    const action = std.meta.stringToEnum(enum { screen, input }, parts.rest()) orelse return failure(.not_found, "not found");
+    switch (action) {
+        .screen => {
+            if (!reads) return failure(.method_not_allowed, "only GET is allowed");
+            const target = try findTarget(ctx, arena, id) orelse return not_in_tmux;
+            const screen = remote.look(ctx, arena, target) catch |err| return remoteFailure(err);
+            return .{ .body = try std.json.Stringify.valueAlloc(arena, screen, .{}) };
+        },
+        .input => {
+            if (method != .POST) return failure(.method_not_allowed, "only POST is allowed");
+            var buf: [1024]u8 = undefined;
+            const body = (try request.readerExpectContinue(&buf)).allocRemaining(arena, .limited(max_input)) catch
+                return failure(.bad_request, "cannot read the input");
+            const input = std.json.parseFromSliceLeaky(remote.Input, arena, body, .{}) catch
+                return failure(.bad_request, "bad input");
+            const target = try findTarget(ctx, arena, id) orelse return not_in_tmux;
+            remote.send(ctx, arena, target, input) catch |err| return remoteFailure(err);
+            return .{ .body = "{}" };
+        },
+    }
+}
+
+const not_in_tmux = failure(.not_found, "no such agent in tmux");
+
+fn remoteFailure(err: anyerror) !Reply {
+    return switch (err) {
+        error.BadInput => failure(.bad_request, "bad input"),
+        error.ScreenChanged => failure(.conflict, "screen changed"),
+        error.NotAccepted => failure(.conflict, "not accepted"),
+        // The agent has just ended.
+        error.TmuxFailed => not_in_tmux,
+        else => err,
+    };
+}
+
+/// The tmux target of an agent, or null if it does not run in tmux.
+fn findTarget(ctx: Ctx, arena: std.mem.Allocator, id: []const u8) !?[]const u8 {
+    const db = try Db.open(try util.dbPath(arena, ctx.data_dir));
+    defer db.close();
+    for (try ui.load(ctx, db, arena)) |a| if (std.mem.eql(u8, a.id, id)) return a.target(arena);
+    return null;
 }
 
 fn agentsJson(ctx: Ctx, arena: std.mem.Allocator) ![]const u8 {
@@ -165,6 +232,7 @@ fn agentsJson(ctx: Ctx, arena: std.mem.Allocator) ![]const u8 {
             .status = a.status,
             .resume_command = try std.fmt.allocPrint(arena, "claude --resume {s}", .{a.id}),
             .folder = try shortFolder(arena, a.cwd, home),
+            .controllable = try a.target(arena) != null,
             .created = a.created,
             .updated = a.updated,
         });

@@ -61,6 +61,18 @@ Run `aim`.
 
 The mouse works too: click to select, double-click to open, scroll the list or the preview, and click the buttons.
 
+### Start an agent from a shell
+
+`aim claude` starts Claude Code in the current folder, inside tmux, and takes the options of `claude`. Only agents in tmux can be opened from `aim` and controlled from other devices. To always use it, add this to your shell's configuration:
+
+```sh
+alias claude='aim claude'
+```
+
+Scripts and commands such as `claude -p` and `claude mcp` still run without tmux.
+
+### Return from an agent
+
 To return from an agent, click **Back** at the left of the tmux status bar, or press your tmux prefix and `d` (`Ctrl+b d` by default). If you run `aim` itself inside tmux, use **Back**: the prefix and `d` would detach you from tmux.
 
 What opening does depends on the agent:
@@ -75,6 +87,7 @@ What opening does depends on the agent:
 aim                    Open the TUI
 aim list               Print all agents
 aim groups             Print existing groups
+aim claude [...]       Start Claude Code in tmux. Takes the options of Claude Code
 aim start              Start the web server in the background
 aim stop               Stop it
 aim restart            Stop it and start it again
@@ -82,14 +95,15 @@ aim status             Show whether it is running
 aim logs               Show its last messages
 aim serve [--host <IP address>] [--port <number>]
                        Start the web server in this terminal
+aim secret             Print the file with the secret for other devices
 aim register --title <text> [--group <name>] [--summary <text>] [--session <id>]
 aim hooks install      Add the hooks to Claude Code
 aim hooks uninstall    Remove them
 ```
 
-## Show the agents on other devices
+## Control the agents from other devices
 
-A read-only web server shows the agents to other devices, for example to a dashboard on a tablet. `make install` sets it up as a systemd user service. It is off until you start it:
+A web server lets other devices show and control the agents, for example a dashboard on a tablet. `make install` sets it up as a systemd user service. It is off until you start it:
 
 ```sh
 aim start      # start the server in the background
@@ -105,18 +119,40 @@ If the computer has a firewall, allow TCP port 6969, for example with `sudo ufw 
 
 To run the server in the terminal instead, use `aim serve`, or `make serve` to run your latest code without installing it. Both use the same port as the service, so run `aim stop` first.
 
-`GET http://<your-LAN-IP>:6969/api/agents` returns the agents, newest first:
+Each request needs the secret in an `aim-secret` header. `make install` creates it, and `aim secret` prints the file that holds it. To replace it, delete the file, run `aim secret` and `aim restart`, and build the dashboard app again.
+
+```sh
+curl -H "aim-secret: $(cat "$(aim secret)")" http://<your-LAN-IP>:6969/api/agents
+```
+
+### `GET /api/agents`
+
+This returns the agents, newest first:
 
 ```json
-{"agents":[{"id":"…","title":"Fix login timeout","group":"login","summary":"Token expiry check is wrong","status":"working","program":"Claude Code","resume_command":"claude --resume …","folder":"~/shop","created":1798020000,"updated":1798020600}]}
+{"agents":[{"id":"…","title":"Fix login timeout","group":"login","summary":"Token expiry check is wrong","status":"working","program":"Claude Code","resume_command":"claude --resume …","folder":"~/shop","controllable":true,"created":1798020000,"updated":1798020600}]}
 ```
 
 - `status` is `starting`, `working`, `needs_input`, `idle` or `ended`.
 - `id` is the session ID of Claude Code. `resume_command` continues the session, and only works in its `folder`.
+- `controllable` is true for an agent in tmux. The other addresses only work for those.
 - `created` and `updated` are in seconds since 1970.
-- `title` is empty for an agent that did not register, because its title is the start of its prompt. Prompts are never sent.
+- `title` is empty for an agent that did not register, because its title is the start of its prompt. This list never contains prompts.
 
-The server has no password and does not encrypt, so everyone on your network can read this list. On a network you do not trust, use `make install HOST=127.0.0.1` to keep it on this computer. `PORT` changes the port. Give the same options on every update.
+### `GET /api/agents/<id>/screen`
+
+This returns the terminal of the agent, with ANSI colors and up to 300 earlier lines, as `{"screen":"…","version":"…"}`. The version changes with the visible text.
+
+### `POST /api/agents/<id>/input`
+
+This types into the agent. Send one of these:
+
+- `{"text":"Add a test"}` types the text and presses Enter. If the text does not show up, `aim` does not press Enter and answers with status 409.
+- `{"key":"escape"}` presses a key: `enter`, `escape`, `up`, `down`, `left`, `right`, `tab`, `shift_tab`, `ctrl_c` or a digit. `enter` and the digits can approve what an agent asks, so they also need the `version` of the screen that the user saw. If the screen has changed since, the answer is status 409.
+
+### Security
+
+Anyone with the secret can run commands on your computer through an agent. The server does not encrypt, so someone who can listen in on your network can read the secret and everything on the screens. On a network you do not trust, use `make install HOST=127.0.0.1` to keep the server on this computer. `PORT` changes the port. Give the same options on every update.
 
 ## How it works
 

@@ -2,6 +2,7 @@ const std = @import("std");
 const agent = @import("agent.zig");
 const claude = @import("claude.zig");
 const daemon = @import("daemon.zig");
+const secret = @import("secret.zig");
 const serve = @import("serve.zig");
 const settings = @import("settings.zig");
 const util = @import("util.zig");
@@ -20,13 +21,14 @@ const help =
     \\  aim claude [...]       Start Claude Code so that aim and other devices can control it.
     \\                         Takes the options of Claude Code
     \\
-    \\  aim start              Let other devices read the agents: start the web server in the background
+    \\  aim start              Let other devices control the agents: start the web server in the background
     \\  aim stop               Stop it
     \\  aim restart            Stop it and start it again
     \\  aim status             Show whether it is running
     \\  aim logs               Show its last messages. Add -f to follow them
     \\  aim serve [--host <IP address>] [--port <number>]
     \\                         Start the web server in this terminal
+    \\  aim secret             Print the file with the secret that other devices need. Creates it if needed
     \\
     \\  aim register --title <text> [--group <name>] [--summary <text>] [--session <id>]
     \\                         Used by agents to say what they are working on
@@ -63,6 +65,15 @@ pub fn main(init: std.process.Init) !void {
         try serve.run(ctx, args[2..]);
     } else if (std.mem.eql(u8, cmd, "claude")) {
         try claude.run(ctx, args[2..]);
+    } else if (std.mem.eql(u8, cmd, "secret")) {
+        _ = secret.loadOrCreate(ctx) catch |err| switch (err) {
+            error.InvalidSecret => {
+                try ctx.print("aim secret: {s} is damaged. Delete it and run this again.\n", .{try secret.path(ctx)});
+                std.process.exit(1);
+            },
+            else => return err,
+        };
+        try ctx.print("{s}\n", .{try secret.path(ctx)});
     } else if (std.meta.stringToEnum(daemon.Command, cmd)) |command| {
         try daemon.run(ctx, command, args[2..]);
     } else if (std.mem.eql(u8, cmd, "hooks") and std.mem.eql(u8, sub, "install")) {
