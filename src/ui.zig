@@ -2,6 +2,7 @@ const std = @import("std");
 const vaxis = @import("vaxis");
 const ansi = @import("ansi.zig");
 const db_mod = @import("db.zig");
+const folders = @import("folders.zig");
 const settings = @import("settings.zig");
 const tmux = @import("tmux.zig");
 const util = @import("util.zig");
@@ -19,7 +20,7 @@ const Event = union(enum) {
 };
 const Loop = vaxis.Loop(Event);
 
-const Action = enum { search, open, new, regroup, stop, quit, confirm, cancel };
+const Action = enum { search, open, new, regroup, stop, quit, confirm, cancel, folder_text, folder_up };
 
 /// What a mouse press on a part of the screen does.
 const Hit = struct {
@@ -27,14 +28,14 @@ const Hit = struct {
     y: u16,
     w: u16,
     h: u16,
-    target: union(enum) { action: Action, row: usize },
+    target: union(enum) { action: Action, row: usize, folder: usize },
 };
 
 const Row = union(enum) { group: usize, agent: usize };
 
 const Group = struct { name: []const u8, members: std.ArrayList(usize), live: usize, waiting: usize };
 
-const Dialog = enum { none, stop, remove, fork, regroup };
+const Dialog = enum { none, stop, remove, fork, regroup, new };
 
 /// Why the screen was closed.
 const Next = union(enum) { quit, attach: []const u8 };
@@ -42,6 +43,9 @@ const Next = union(enum) { quit, attach: []const u8 };
 const accent: vaxis.Color = .{ .index = 6 };
 const dim: vaxis.Style = .{ .dim = true };
 const double_click_ms = 400;
+/// Nerd Font icons. Ghostty has them built in; other terminals need such a font.
+const folder_icon = "\u{f07b} ";
+const open_folder_icon = "\u{f07c} ";
 
 /// Loads all agents and corrects the status of those whose process is gone.
 fn load(ctx: Ctx, db: Db, arena: std.mem.Allocator) ![]Agent {
@@ -77,6 +81,8 @@ pub fn run(ctx: Ctx, db: Db) !void {
         .preview = .init(ctx.gpa),
         .search = .init(ctx.gpa),
         .name = .init(ctx.gpa),
+        .folder = .init(ctx.gpa),
+        .browser = .init(ctx.gpa),
     };
     defer app.deinit();
     if (!settings.installed(ctx)) app.say("Hooks are not installed, so agents cannot report. Run: aim hooks install", .{});
@@ -117,6 +123,11 @@ const App = struct {
 
     search: TextInput,
     name: TextInput,
+    /// The folder for a new agent. The browser and the text follow each other.
+    folder: TextInput,
+    browser: folders.Browser,
+    /// True while keys go to the browser and not to the text.
+    browsing: bool = false,
     collapsed: std.StringHashMapUnmanaged(void) = .empty,
 
     selected: usize = 0,
@@ -133,6 +144,8 @@ const App = struct {
     hits: std.ArrayList(Hit) = .empty,
     last_click_ms: i64 = 0,
     last_click_row: usize = std.math.maxInt(usize),
+    last_folder_click_ms: i64 = 0,
+    last_folder_click: ?usize = null,
     next: ?Next = null,
 
     fn deinit(app: *App) void {
@@ -142,6 +155,8 @@ const App = struct {
         app.preview.deinit();
         app.search.deinit();
         app.name.deinit();
+        app.folder.deinit();
+        app.browser.deinit();
         var it = app.collapsed.keyIterator();
         while (it.next()) |k| gpa.free(k.*);
         app.collapsed.deinit(gpa);
@@ -351,6 +366,10 @@ const App = struct {
         if (app.dialog != .none) {
             if (key.matches(Key.escape, .{}) or key.matches('c', .{ .ctrl = true })) return app.act(.cancel);
             if (key.matches(Key.enter, .{})) return app.act(.confirm);
+            if (app.dialog == .new) {
+                app.message.clearRetainingCapacity();
+                return app.onFolderKey(key);
+            }
             if (app.dialog == .regroup) return app.name.update(.{ .key_press = key });
             if (key.matches('y', .{})) return app.act(.confirm);
             if (key.matches('n', .{})) return app.act(.cancel);
@@ -396,6 +415,85 @@ const App = struct {
         if (key.matches('q', .{})) return app.act(.quit);
     }
 
+    fn onFolderKey(app: *App, key: Key) !void {
+        const b = &app.browser;
+        if (key.matches(Key.tab, .{})) {
+            app.browsing = !app.browsing;
+            return;
+        }
+        // The browser is below the text, so these move down and up.
+        if (key.matches('j', .{ .ctrl = true })) {
+            app.browsing = true;
+            return;
+        }
+        if (key.matches('k', .{ .ctrl = true })) {
+            app.browsing = false;
+            return;
+        }
+        if (!app.browsing) {
+            if (key.matches(Key.down, .{})) {
+                app.browsing = true;
+                return;
+            }
+            try app.folder.update(.{ .key_press = key });
+            const arena = app.frame.allocator();
+            const path = try folders.resolve(app.ctx, arena, try app.folder.toOwnedContents(arena));
+            if (folders.isFolder(app.ctx, path)) try b.show(app.ctx, path, null);
+            return;
+        }
+        if (key.matches('j', .{}) or key.matches(Key.down, .{})) {
+            if (b.names.len == 0) return;
+            return app.highlightFolder(if (b.highlighted) |i| @min(i + 1, b.names.len - 1) else 0);
+        }
+        // Up from the first one selects the listed folder itself.
+        if (key.matches('k', .{}) or key.matches(Key.up, .{}))
+            return app.highlightFolder(if (b.highlighted) |i| if (i > 0) i - 1 else null else null);
+        if (key.matches(Key.page_down, .{})) {
+            if (b.names.len == 0) return;
+            return app.highlightFolder(@min((b.highlighted orelse 0) + b.height, b.names.len - 1));
+        }
+        if (key.matches(Key.page_up, .{})) {
+            if (b.names.len == 0) return;
+            return app.highlightFolder((b.highlighted orelse 0) -| b.height);
+        }
+        if (key.matches('l', .{}) or key.matches(Key.right, .{})) return app.enterFolder();
+        if (key.matches('h', .{}) or key.matches(Key.left, .{})) return app.act(.folder_up);
+        if (key.matches('.', .{})) {
+            try b.toggleHidden(app.ctx);
+            return app.folderChanged();
+        }
+    }
+
+    fn highlightFolder(app: *App, i: ?usize) !void {
+        app.browser.highlight(i);
+        try app.folderChanged();
+    }
+
+    fn enterFolder(app: *App) !void {
+        if (app.browser.highlighted == null) return;
+        try app.browser.show(app.ctx, try app.browser.chosen(app.frame.allocator()), null);
+        try app.folderChanged();
+    }
+
+    /// Puts the folder chosen in the browser in the text.
+    fn folderChanged(app: *App) !void {
+        app.folder.clearRetainingCapacity();
+        try app.folder.insertSliceAtCursor(try app.browser.chosen(app.frame.allocator()));
+    }
+
+    fn clickFolder(app: *App, i: usize) !void {
+        if (i >= app.browser.names.len) return;
+        const now = app.ctx.nowMs();
+        const double = app.last_folder_click == i and now - app.last_folder_click_ms < double_click_ms;
+        // A third click must not count as another double click.
+        app.last_folder_click = if (double) null else i;
+        app.last_folder_click_ms = now;
+        app.message.clearRetainingCapacity();
+        app.browsing = true;
+        try app.highlightFolder(i);
+        if (double) try app.enterFolder();
+    }
+
     fn searchChanged(app: *App) !void {
         app.scroll = 0;
         try app.filter();
@@ -436,6 +534,11 @@ const App = struct {
         switch (m.button) {
             .wheel_up, .wheel_down => {
                 const up = m.button == .wheel_up;
+                if (app.dialog == .new) {
+                    const b = &app.browser;
+                    b.scroll = if (up) b.scroll -| 3 else @min(b.scroll + 3, b.names.len -| b.height);
+                    return;
+                }
                 if (app.dialog != .none) return;
                 if (x >= app.split) {
                     app.preview_back = if (up) app.preview_back + 3 else app.preview_back -| 3;
@@ -456,6 +559,7 @@ const App = struct {
                     switch (h.target) {
                         .action => |a| return app.act(a),
                         .row => |r| return app.clickRow(r),
+                        .folder => |f| return app.clickFolder(f),
                     }
                 }
             },
@@ -518,7 +622,22 @@ const App = struct {
                 }
                 try app.start(.{ .resumed = a });
             },
-            .new => try app.start(.blank),
+            .new => {
+                const arena = app.data.allocator();
+                const path = if (app.near()) |a| a.cwd else try std.process.currentPathAlloc(app.ctx.io, arena);
+                try app.browser.show(app.ctx, path, null);
+                try app.folderChanged();
+                app.browsing = false;
+                app.last_folder_click = null;
+                app.dialog = .new;
+            },
+            .folder_text => app.browsing = false,
+            .folder_up => {
+                app.browsing = true;
+                app.last_folder_click = null;
+                try app.browser.up(app.ctx);
+                try app.folderChanged();
+            },
             .regroup => {
                 if (app.rows.len == 0) return;
                 const name = if (app.current()) |a| a.group else app.currentGroup().?.name;
@@ -541,6 +660,21 @@ const App = struct {
                     },
                     .stop => try app.stop(app.current() orelse return),
                     .regroup => try app.regroup(),
+                    .new => {
+                        const arena = app.data.allocator();
+                        const typed = try app.folder.toOwnedContents(arena);
+                        const path = try folders.resolve(app.ctx, arena, typed);
+                        const problem = if (typed.len == 0)
+                            "Type or select a folder first."
+                        else if (!folders.isFolder(app.ctx, path))
+                            try std.fmt.allocPrint(arena, "There is no folder {s}", .{path})
+                        else if (std.Io.Dir.cwd().access(app.ctx.io, path, .{ .execute = true })) |_|
+                            return app.start(.{ .blank = path })
+                        else |_|
+                            try std.fmt.allocPrint(arena, "You are not allowed to use {s}", .{path});
+                        app.say("{s}", .{problem});
+                        app.dialog = .new;
+                    },
                 }
             },
         }
@@ -572,7 +706,7 @@ const App = struct {
         try app.reload();
     }
 
-    const Start = union(enum) { blank, resumed: Agent, forked: Agent };
+    const Start = union(enum) { blank: []const u8, resumed: Agent, forked: Agent };
 
     /// The selected agent, or the first one of the selected group.
     fn near(app: *App) ?Agent {
@@ -591,7 +725,7 @@ const App = struct {
             else => fresh,
         };
         const cwd = switch (how) {
-            .blank => if (app.near()) |a| a.cwd else try std.process.currentPathAlloc(ctx.io, arena),
+            .blank => |path| path,
             .resumed, .forked => |a| a.cwd,
         };
         std.Io.Dir.cwd().access(ctx.io, cwd, .{}) catch
@@ -702,7 +836,12 @@ const App = struct {
         try app.drawDetails(side);
 
         try app.drawButtons(win.child(.{ .y_off = win.height - 2, .height = 1 }));
-        const hint = if (app.searching)
+        const hint = if (app.dialog == .new)
+            if (app.browsing)
+                "^j/^k change section   j/k select   l open   h go up   . hidden folders   Enter start"
+            else
+                "^j/^k change section   type a path   Enter start   Esc cancel"
+        else if (app.searching)
             "type to filter   Enter keep matches   Esc clear   ↑↓ select"
         else
             "j/k move   h/l fold, unfold or open   g/G top, bottom   ^d/^u half page   Esc clear search";
@@ -845,8 +984,9 @@ const App = struct {
     fn drawDialog(app: *App, win: vaxis.Window) !void {
         // Only the dialog's buttons can be clicked while it is open.
         app.hits.clearRetainingCapacity();
+        if (app.dialog == .new) return app.drawFolderDialog(win);
         const question, const yes = switch (app.dialog) {
-            .none => return,
+            .none, .new => return,
             .stop => .{ "Stop this agent? Work in progress is interrupted. You can resume the conversation later.", "Stop" },
             .remove => .{ "Remove this agent from the list? The conversation itself is not deleted.", "Remove" },
             .fork => .{ "This agent is still running in another terminal, which cannot be moved into tmux. Continue in a copy of the conversation? The original keeps running.", "Open a copy" },
@@ -863,5 +1003,55 @@ const App = struct {
         if (app.dialog == .regroup) app.name.draw(inner.child(.{ .y_off = 2, .height = 1 }));
         const x = try app.button(inner, 0, 5, yes, .confirm, true);
         _ = try app.button(inner, x, 5, "Cancel", .cancel, false);
+    }
+
+    fn drawFolderDialog(app: *App, win: vaxis.Window) !void {
+        const b = &app.browser;
+        const w: u16 = @min(76, win.width - 4);
+        const h: u16 = @min(22, win.height - 1);
+        const outer = win.child(.{ .x_off = (win.width - w) / 2, .y_off = (win.height - h) / 2, .width = w, .height = h });
+        outer.clear();
+        const inner = outer.child(.{ .border = .{ .where = .all, .style = .{ .fg = accent } } });
+        _ = text(outer, 0, 2, " Start a new agent ", .{ .fg = accent, .bold = true });
+
+        // The part that gets the keys has a bright border.
+        const on: vaxis.Style = .{ .fg = accent, .bold = true };
+        const path_area = inner.child(.{ .height = 3 });
+        const field = path_area.child(.{ .border = .{ .where = .all, .style = if (app.browsing) dim else on } });
+        _ = text(path_area, 0, 2, " Path ", if (app.browsing) dim else on);
+        app.folder.draw(field);
+        if (app.browsing) win.hideCursor();
+        try app.hit(path_area, .{ .action = .folder_text });
+
+        const browser_area = inner.child(.{ .y_off = 3, .height = inner.height - 4 });
+        const pane = browser_area.child(.{ .border = .{ .where = .all, .style = if (app.browsing) on else dim } });
+        _ = text(browser_area, 0, 2, " Folders ", if (app.browsing) on else dim);
+
+        const parent = pane.child(.{ .height = 1 });
+        _ = text(parent, 0, text(parent, 0, 0, "↑ ..  " ++ open_folder_icon, .{ .fg = accent }), b.path, dim);
+        try app.hit(parent, .{ .action = .folder_up });
+
+        const list = pane.child(.{ .y_off = 1 });
+        b.height = @max(list.height, 1);
+        b.scroll = @min(b.scroll, b.names.len -| b.height);
+        if (b.names.len == 0) {
+            const why = if (b.problem.len > 0) b.problem else "No folders in here.";
+            _ = text(list, 0, 2, why, dim);
+        }
+        var y: u16 = 0;
+        while (y < list.height and b.scroll + y < b.names.len) : (y += 1) {
+            const i = b.scroll + y;
+            const line = list.child(.{ .y_off = y, .height = 1 });
+            const style: vaxis.Style = .{ .reverse = b.highlighted == i, .dim = !app.browsing and b.highlighted != i };
+            line.fill(.{ .style = style });
+            var icon_style = style;
+            icon_style.fg = accent;
+            const after = text(line, 0, 2, if (b.highlighted == i) open_folder_icon else folder_icon, icon_style);
+            _ = text(line, 0, text(line, 0, after, b.names[i], style), "/", style);
+            try app.hit(line, .{ .folder = i });
+        }
+
+        const x = try app.button(inner, 0, inner.height - 1, "Start", .confirm, true);
+        _ = try app.button(inner, x, inner.height - 1, "Cancel", .cancel, false);
     }
 };
