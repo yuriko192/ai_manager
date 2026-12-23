@@ -1,0 +1,19 @@
+src/ui.zig
+  s_cc02e089adc764::t_d19b722ad68c64 1205
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.11",
+  "base_commit_sha": "c51d243331cbcf79500f66976dd75602880b53f7",
+  "prompts": {},
+  "sessions": {
+    "s_cc02e089adc764": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5b0c8e1d-cf07-4452-a470-c74f6e803761",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "ivan-wij <ivan.wijaya@tiket.com>"
+    }
+  }
+}
