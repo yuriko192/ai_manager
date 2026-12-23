@@ -5,9 +5,6 @@ A terminal app to find, open and start AI agents.
 Agents register what they are working on. `aim` groups similar tasks, lets you search them, and opens any agent in a tmux session. You can leave an agent and it keeps working.
 
 ```
-╭─ Search (s) ─────────────────────────────────────────────────────────────╮
-│                                                                          │
-╰──────────────────────────────────────────────────────────────────────────╯
 ╭────────────────────────────╮╭────────────────────────────────────────────╮
 │▾ login  2/2 running        ││ Fix login timeout                          │
 │  ● Fix login timeout    now││ working  ~/shop                            │
@@ -15,7 +12,7 @@ Agents register what they are working on. `aim` groups similar tasks, lets you s
 │▾ api pagination  0/1 runni…││────────────────────────────────────────────│
 │  · Compare pagination    2h││ (live preview of the agent)                │
 ╰────────────────────────────╯╰────────────────────────────────────────────╯
-  Open (l)   New (n)   Regroup (r)   Stop (x)   Quit (q)
+  Open (l)   New (n)   Regroup (r)   Stop (x)   Search (s)   Quit (q)
 ```
 
 `●` working, `◆` needs input, `○` idle, `·` ended
@@ -53,7 +50,7 @@ Run `aim`.
 | `l` | Open the agent; on a group, unfold it or go to its first agent |
 | `g` / `G` | Top / bottom |
 | `Ctrl+d` / `Ctrl+u` | Half a page down / up |
-| `s` or `/` | Search. `Enter` keeps the matches, `Esc` clears them |
+| `s` or `/` | Show the search box. `Enter` keeps the matches, `Esc` clears them and hides the box |
 | `n` | Start a new agent in a folder you choose |
 | `r` | Move the agent to another group, or rename the group |
 | `x` | Stop the agent, or remove an ended one from the list. An idle agent with nothing running in the background stops without a question |

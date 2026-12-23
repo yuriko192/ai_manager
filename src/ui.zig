@@ -139,6 +139,9 @@ const App = struct {
     split: u16 = 0,
 
     dialog: Dialog = .none,
+    /// True while the search box is visible. It stays visible as long as it has text, so that
+    /// a shortened list is never a surprise.
+    search_open: bool = false,
     /// True while typed keys go to the search box.
     searching: bool = false,
     message: std.ArrayList(u8) = .empty,
@@ -379,6 +382,7 @@ const App = struct {
         if (key.matches(Key.page_down, .{})) return app.select(app.selected + app.list_height);
         if (key.matches(Key.escape, .{})) {
             app.searching = false;
+            app.search_open = false;
             app.search.clearRetainingCapacity();
             return app.searchChanged();
         }
@@ -386,6 +390,7 @@ const App = struct {
             // Keep the matches and go back to moving around in them.
             if (key.matches(Key.enter, .{})) {
                 app.searching = false;
+                app.search_open = app.search.buf.realLength() > 0;
                 return;
             }
             try app.search.update(.{ .key_press = key });
@@ -606,7 +611,10 @@ const App = struct {
         const dialog = app.dialog;
         switch (action) {
             .quit => app.next = .quit,
-            .search => app.searching = true,
+            .search => {
+                app.search_open = true;
+                app.searching = true;
+            },
             .cancel => app.dialog = .none,
             .open => {
                 const a = app.current() orelse return app.toggleGroup();
@@ -786,18 +794,21 @@ const App = struct {
             _ = text(win, 0, 0, "Make the window larger.", .{});
             return;
         }
-        const edge: vaxis.Style = if (app.searching) .{ .fg = accent } else dim;
-        const search = win.child(.{ .width = win.width, .height = 3, .border = .{ .where = .all, .style = edge } });
-        _ = text(win, 0, 2, " Search (s) ", .{ .fg = accent, .bold = true });
-        app.search.draw(search);
-        if (!app.searching) win.hideCursor();
-        try app.hit(win.child(.{ .width = win.width, .height = 3 }), .{ .action = .search });
+        const top: u16 = if (app.search_open) 3 else 0;
+        if (app.search_open) {
+            const edge: vaxis.Style = if (app.searching) .{ .fg = accent } else dim;
+            const search = win.child(.{ .width = win.width, .height = top, .border = .{ .where = .all, .style = edge } });
+            _ = text(win, 0, 2, " Search (s) ", .{ .fg = accent, .bold = true });
+            app.search.draw(search);
+            if (!app.searching) win.hideCursor();
+            try app.hit(win.child(.{ .width = win.width, .height = top }), .{ .action = .search });
+        }
 
-        const body = win.height - 5;
+        const body = win.height - top - 2;
         app.split = std.math.clamp(win.width * 2 / 5, 30, 70);
-        const list = win.child(.{ .y_off = 3, .width = app.split, .height = body, .border = .{ .where = .all, .style = dim } });
+        const list = win.child(.{ .y_off = top, .width = app.split, .height = body, .border = .{ .where = .all, .style = dim } });
         try app.drawList(list);
-        const side = win.child(.{ .x_off = app.split, .y_off = 3, .height = body, .border = .{ .where = .all, .style = dim } });
+        const side = win.child(.{ .x_off = app.split, .y_off = top, .height = body, .border = .{ .where = .all, .style = dim } });
         try app.drawDetails(side);
 
         try app.drawButtons(win.child(.{ .y_off = win.height - 2, .height = 1 }));
@@ -809,7 +820,7 @@ const App = struct {
         else if (app.searching)
             "type to filter   Enter keep matches   Esc clear   ↑↓ select"
         else
-            "j/k move   h/l fold, unfold or open   g/G top, bottom   ^d/^u half page   Esc clear search";
+            "j/k move   h/l fold, unfold or open   g/G top, bottom   ^d/^u half page   s search";
         if (app.message.items.len > 0) {
             _ = text(win, win.height - 1, 1, app.message.items, .{ .fg = .{ .index = 3 } });
         } else _ = text(win, win.height - 1, 1, hint, dim);
@@ -945,6 +956,7 @@ const App = struct {
         x = try app.button(win, x, 0, "New (n)", .new, false);
         x = try app.button(win, x, 0, "Regroup (r)", .regroup, false);
         x = try app.button(win, x, 0, if (ended) "Remove (x)" else "Stop (x)", .stop, false);
+        x = try app.button(win, x, 0, "Search (s)", .search, false);
         _ = try app.button(win, x, 0, "Quit (q)", .quit, false);
     }
 
