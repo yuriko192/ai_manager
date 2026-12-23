@@ -8,7 +8,7 @@ StartLimitBurst=3
 # To find `claude`, which is often in a folder that systemd does not search.
 Environment="PATH=@PATH@"
 ExecStart="@APP@" serve --host @HOST@ --port @PORT@
-# Resuming an agent may start tmux from here. Stopping the server must not stop tmux and all agents in it.
+# Stopping the server must not stop programs that were started from here. tmux needs more than this, see src/tmux.zig.
 KillMode=process
 Restart=on-failure
 RestartSec=2

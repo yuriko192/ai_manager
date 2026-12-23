@@ -9,10 +9,31 @@ pub const table = "aim";
 pub const Result = struct { ok: bool, out: []const u8, err: []const u8 };
 
 pub fn run(ctx: Ctx, arena: std.mem.Allocator, args: []const []const u8) !Result {
-    var argv: std.ArrayList([]const u8) = .empty;
-    try argv.append(arena, "tmux");
-    try argv.appendSlice(arena, args);
-    const r = try std.process.run(arena, ctx.io, .{ .argv = argv.items });
+    return runAfter(ctx, arena, &.{}, args);
+}
+
+/// Like `run`, for commands that start the tmux server if there is none.
+///
+/// tmux ties each pane to the systemd unit that the server started in. If that is the service of `aim serve`, `aim stop`
+/// and `aim restart` also stop all agents, so the server gets a unit of its own.
+fn runStartingServer(ctx: Ctx, arena: std.mem.Allocator, args: []const []const u8) !Result {
+    if (!isService(ctx)) return run(ctx, arena, args);
+    return runAfter(ctx, arena, &.{
+        "systemd-run",             "--user",                                   "--scope", "--quiet", "--collect",
+        // Folders can contain a `$`.
+        "--expand-environment=no", "--description=tmux server with AI agents", "--",
+    }, args);
+}
+
+/// Whether systemd started this process. Its children inherit the variable, but have another process ID.
+fn isService(ctx: Ctx) bool {
+    const pid = std.fmt.parseInt(i64, ctx.env.get("SYSTEMD_EXEC_PID") orelse return false, 10) catch return false;
+    return pid == std.os.linux.getpid();
+}
+
+fn runAfter(ctx: Ctx, arena: std.mem.Allocator, prefix: []const []const u8, args: []const []const u8) !Result {
+    const argv = try std.mem.concat(arena, []const u8, &.{ prefix, &.{"tmux"}, args });
+    const r = try std.process.run(arena, ctx.io, .{ .argv = argv });
     return .{
         .ok = r.term.success(),
         .out = r.stdout,
@@ -80,7 +101,7 @@ pub fn create(
         // Keep the error visible if the agent fails to start.
                     "set-option", "-w",        "-t",         target, "remain-on-exit", "failed",
     });
-    var r = try run(ctx, arena, args.items);
+    var r = try runStartingServer(ctx, arena, args.items);
     if (r.ok) {
         if (env_map) |map| try setEnvironment(ctx, arena, target, map);
         args.clearRetainingCapacity();
