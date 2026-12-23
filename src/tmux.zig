@@ -6,6 +6,11 @@ const Ctx = util.Ctx;
 
 pub const table = "aim";
 
+/// The one colour of aim, from the terminal's palette, for the TUI, the status line and the popup. Reversed, it marks
+/// what is selected in the TUI. Everything else there has the terminal's own colours, and is dim if it is less important.
+pub const accent = 6;
+const accent_name = std.fmt.comptimePrint("colour{d}", .{accent});
+
 pub const Result = struct { ok: bool, out: []const u8, err: []const u8 };
 
 pub fn run(ctx: Ctx, arena: std.mem.Allocator, args: []const []const u8) !Result {
@@ -94,16 +99,17 @@ pub fn create(
     // session starts with a placeholder that is replaced once options are set.
     var args: std.ArrayList([]const u8) = .empty;
     try args.appendSlice(arena, &.{
-        "new-session", "-d",            "-s",         name,        "-c",         folder, "-x",             "200",         "-y",                              "50",    "-e",         env,  "sleep 60",   ";",
-        "set-option",  "-t",            target,       "key-table", table,        ";",    "set-option",     "-t",          target,                            "mouse", "on",         ";",  "set-option", "-t",
-        target,        "history-limit", "50000",      ";",         "set-option", "-t",   target,           "status-left", "#[reverse] < Back #[noreverse] ", ";",     "set-option", "-t", target,       "status-left-length",
-        "20",          ";",
+        "new-session", "-d",            "-s",    name,        "-c",         folder, "-x",         "200",  "-y",             "50",     "-e", env, "sleep 60",   ";",
+        "set-option",  "-t",            target,  "key-table", table,        ";",    "set-option", "-t",   target,           "mouse",  "on", ";", "set-option", "-t",
+        target,        "history-limit", "50000", ";",
         // Keep the error visible if the agent fails to start.
-                    "set-option", "-w",        "-t",         target, "remain-on-exit", "failed",
+                "set-option", "-w",   "-t",         target, "remain-on-exit", "failed",
     });
     var r = try runStartingServer(ctx, arena, args.items);
     if (r.ok) {
         if (env_map) |map| try setEnvironment(ctx, arena, target, map);
+        // Until the agent reports, so that Back is there from the start.
+        try show(ctx, arena, name, .{ .title = "New agent", .group = "", .working = false });
         args.clearRetainingCapacity();
         try args.appendSlice(arena, &.{ "respawn-pane", "-k", "-t", target, "-c", folder, "--" });
         try args.appendSlice(arena, argv);
@@ -125,24 +131,66 @@ const status_symbol = "#{?#{m/r:^[^[:alnum:] ][^[:alnum:] ]? ,#{pane_title}},#{s
 /// not in tmux, where it leaves its title at `✳`. tmux replaces `%s` with the time.
 const working_symbol = "#{?#{e|m:%s,2},◑,◐} ";
 
-/// Shows `title` as the terminal's title while one of aim's sessions is open,
-/// after an animation if the agent is working, or else the agent's own status symbol.
-pub fn setTitle(ctx: Ctx, arena: std.mem.Allocator, session: []const u8, title: []const u8, working: bool) !void {
+/// The mouse range of the button that opens `aim pick`.
+const all_button = "aim-all";
+
+/// The title of the open agent, for its tab. A long one scrolls by one character per
+/// second, the shortest `status-interval`: this shows the end of the title written twice,
+/// from a start that moves with the time.
+const scrolling_title = blk: {
+    const width = "30";
+    const length = "#{e|+|:#{w:@aim_title},3}";
+    const rest = "#{e|-|:#{e|*|:2," ++ length ++ "},#{e|m|:%s," ++ length ++ "}}";
+    break :blk "#{?#{e|>|:#{w:@aim_title}," ++ width ++ "}," ++
+        "#{=" ++ width ++ ":#{=-" ++ rest ++ ":#{@aim_title}   #{@aim_title}   }}," ++
+        "#{@aim_title}}";
+};
+
+/// The status line is reversed, to set it apart from the agent above it. The open tab is not, so it stands out.
+const bar_style = "reverse,fg=" ++ accent_name ++ ",bg=default";
+const selected = "noreverse bold";
+/// Back and the button for all agents: blocks in the terminal's text colour. In a status line, the colour `default` is
+/// that of `status-style`.
+const button = "bold fg=terminal";
+
+/// The status line of aim's sessions: Back, a tab for each agent in the group whose key is
+/// `{s}`, the button for all agents, the windows if the user made more, and the user's own
+/// right side if there is space.
+const status_line =
+    "#[align=left range=left " ++ button ++ "] < Back #[norange default]" ++
+    "#[list=on]#[list=left-marker]<#[list=right-marker]>#[list=on]" ++
+    // Oldest first, so that tabs keep their place.
+    "#{S/i:#{?#{==:#{@aim_group},{s}},#[range=session|#{session_id}] #{=/20/…:@aim_title} #[norange default]│,}," ++
+    "#[range=session|#{session_id} list=focus " ++ selected ++ "] " ++ scrolling_title ++ " #[norange list=on default]│}" ++
+    "#[nolist align=right range=user|" ++ all_button ++ " " ++ button ++ "] All ▾ #[norange default]" ++
+    "#{?#{e|>|:#{session_windows},1},#{W:#[range=window|#{window_index}] #{window_index}:#{q/h:window_name} #[norange default]│," ++
+    "#[range=window|#{window_index} " ++ selected ++ "] #{window_index}:#{q/h:window_name} #[norange default]│},}" ++
+    "#{?#{e|<|:#{client_width},100},,#{T;=/#{status-right-length}:status-right}}";
+
+pub const Shown = struct { title: []const u8, group: []const u8, working: bool };
+
+/// Shows the agent in the status line and in the terminal's title, there after an animation
+/// if it is working, or else after the agent's own status symbol.
+pub fn show(ctx: Ctx, arena: std.mem.Allocator, session: []const u8, agent: Shown) !void {
     const target = try std.fmt.allocPrint(arena, "={s}:", .{session});
     // The title goes through an option of its own, so that tmux does not expand
     // `#` in it. tmux reads a trailing `;` as the end of the command.
-    const value = std.mem.trimEnd(u8, title, "; ");
-    const format = if (working) working_symbol ++ "#{@aim_title}" else status_symbol ++ "#{@aim_title}";
+    // The status line reads `#[` as the start of a style, and tmux cannot escape a shortened text.
+    const title = try std.mem.replaceOwned(u8, arena, std.mem.trimEnd(u8, agent.title, "; "), "#[", "# [");
+    const format = if (agent.working) working_symbol ++ "#{@aim_title}" else status_symbol ++ "#{@aim_title}";
+    // The name of a group can hold characters that end a tmux format, so tmux compares hashes.
+    const group = try std.fmt.allocPrint(arena, "{x:0>16}", .{std.hash.Wyhash.hash(0, agent.group)});
     _ = try run(ctx, arena, &.{
-        "set-option", "-t", target, "@aim_title",        value,  ";",
-        "set-option", "-t", target, "set-titles-string", format, ";",
-        "set-option", "-t", target, "set-titles",        "on",
+        "set-option", "-t", target, "@aim_title",        title,                                                          ";",
+        "set-option", "-t", target, "@aim_group",        group,                                                          ";",
+        "set-option", "-t", target, "set-titles-string", format,                                                         ";",
+        "set-option", "-t", target, "set-titles",        "on",                                                           ";",
+        "set-option", "-t", target, "status",            "on",                                                           ";",
+        "set-option", "-t", target, "status-style",      bar_style,                                                      ";",
+        // Moves the scrolling title and the animation.
+        "set-option", "-t", target, "status-interval",   "1",                                                            ";",
+        "set-option", "-t", target, "status-format[0]",  try std.mem.replaceOwned(u8, arena, status_line, "{s}", group),
     });
-    // tmux updates the title together with the status line.
-    _ = try run(ctx, arena, if (working)
-        &.{ "set-option", "-t", target, "status-interval", "1" }
-    else
-        &.{ "set-option", "-u", "-t", target, "status-interval" });
 }
 
 /// Fills the `aim` key table. Sessions that use it skip the user's global
@@ -166,6 +214,21 @@ pub fn applyKeys(ctx: Ctx, arena: std.mem.Allocator) !void {
     // Back: return to the session the TUI runs in, or detach if it runs outside tmux.
     try conf.appendSlice(arena, "bind-key -T " ++ table ++
         " MouseDown1StatusLeft if-shell -F '#{@aim_return}' { run-shell -C \"switch-client -t '#{@aim_return}'\" } { detach-client }\n");
+
+    // The tabs and the button for all agents. A tab passes on where Back goes. In its binding,
+    // formats read the clicked session, so the value comes from the client's session through a global option.
+    const exe = try std.mem.replaceOwned(u8, arena, try std.process.executablePathAlloc(ctx.io, arena), "#", "##");
+    // In a popup, the colour `default` is that of the option `popup-style`.
+    const popup = try std.fmt.allocPrint(
+        arena,
+        "display-popup -E -w 90% -h 80% -s bg=terminal,fg=terminal -S bg=terminal,fg=" ++ accent_name ++ " -c '#{{client_name}}' {s} pick '#{{client_name}}' '#{{session_name}}'",
+        .{try quoted(arena, exe)},
+    );
+    const carry = try quoted(arena, "set-option -gF -t '=#{client_session}:' @aim_carry '##{@aim_return}'");
+    try conf.print(arena, "bind-key -T {s} MouseDown1Status if-shell -F '#{{==:#{{mouse_status_range}},{s}}}' {{ run-shell -C {s} }} " ++
+        "{{ if-shell -F '#{{==:#{{mouse_status_range}},session}}' " ++
+        "{{ run-shell -C {s} ; set-option -F -t = @aim_return '#{{@aim_carry}}' ; switch-client -t = }} " ++
+        "{{ switch-client -t = }} }}\n", .{ table, all_button, try quoted(arena, popup), carry });
 
     // Shift+Enter and similar keys. tmux only has server-wide options for this.
     try conf.appendSlice(arena, "set-option -s extended-keys on\n");
@@ -195,6 +258,11 @@ fn runWithInput(ctx: Ctx, comptime args: []const []const u8, input: []const u8) 
     return term.success();
 }
 
+/// One word for tmux's parser. Nothing is special between single quotes, except the quote itself.
+fn quoted(arena: std.mem.Allocator, text: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(arena, "'{s}'", .{try std.mem.replaceOwned(u8, arena, text, "'", "'\"'\"'")});
+}
+
 /// Sends the variables through a pipe, because other programs can read arguments
 /// and the variables may hold secrets.
 fn setEnvironment(ctx: Ctx, arena: std.mem.Allocator, target: []const u8, map: *const std.process.Environ.Map) !void {
@@ -204,9 +272,7 @@ fn setEnvironment(ctx: Ctx, arena: std.mem.Allocator, target: []const u8, map: *
     outer: for (map.keys(), map.values()) |key, value| {
         for (skip) |s| if (std.mem.eql(u8, s, key)) continue :outer;
         for (key) |c| if (!std.ascii.isAlphanumeric(c) and c != '_') continue :outer;
-        // Nothing is special between single quotes, except the quote itself.
-        const quoted = try std.mem.replaceOwned(u8, arena, value, "'", "'\"'\"'");
-        try conf.print(arena, "set-environment -t '{s}' {s} '{s}'\n", .{ target, key, quoted });
+        try conf.print(arena, "set-environment -t '{s}' {s} {s}\n", .{ target, key, try quoted(arena, value) });
     }
     _ = try runWithInput(ctx, &.{ "source-file", "-" }, conf.items);
 }

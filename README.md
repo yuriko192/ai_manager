@@ -73,6 +73,12 @@ alias claude='aim claude'
 
 Scripts and commands such as `claude -p` and `claude mcp` still run without tmux.
 
+### Switch between agents
+
+The tmux status bar shows a tab for each running agent of the same group. Click a tab to switch to that agent. The title of the open agent scrolls if it is long.
+
+Click **All** at the right to choose from all agents, in a popup with the same list as `aim`. `Esc` closes it.
+
 ### Return from an agent
 
 To return from an agent, click **Back** at the left of the tmux status bar, or press your tmux prefix and `d` (`Ctrl+b d` by default). If you run `aim` itself inside tmux, use **Back**: the prefix and `d` would detach you from tmux.
@@ -261,7 +267,7 @@ Use `make install HOST=127.0.0.1` to keep the server on this computer. `PORT` ch
 
 - **Registration:** hooks remind each agent to run `aim register` when it gets a task. The agent joins an existing group or names a new one. Sessions that do not register are titled with their first prompt and grouped by similar wording within the same folder.
 - **Status:** Claude Code's hooks report when an agent is working, needs input, is idle or has ended.
-- **tmux:** agents run in your normal tmux server with your own config. `aim` changes no config files. Its sessions use a separate key table, so global bindings such as `Ctrl+h` reach the agent and still work everywhere else.
+- **tmux:** agents run in your normal tmux server with your own config. `aim` changes no config files. Its sessions have their own status bar, and use a separate key table, so global bindings such as `Ctrl+h` reach the agent and still work everywhere else.
 - **Server-wide tmux settings:** for keys such as `Shift+Enter`, `aim` turns on `extended-keys` and may add an entry to `terminal-features`. tmux has no per-session version of these. They last until the tmux server stops.
 
 ## Your data

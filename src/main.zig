@@ -38,6 +38,8 @@ const help =
     \\  aim hooks install      Add hooks to Claude Code's settings (shows the changes first)
     \\  aim hooks uninstall    Remove them
     \\  aim hook <event>       Used by the hooks
+    \\  aim pick <client> <session>
+    \\                         Used by the button for all agents in the tmux status bar
     \\
 ;
 
@@ -57,7 +59,9 @@ pub fn main(init: std.process.Init) !void {
     const sub: []const u8 = if (args.len > 2) args[2] else "";
 
     if (cmd.len == 0) {
-        try ui.run(ctx, db);
+        try ui.run(ctx, db, null);
+    } else if (std.mem.eql(u8, cmd, "pick") and args.len == 4) {
+        try ui.run(ctx, db, .{ .client = args[2], .session = args[3] });
     } else if (std.mem.eql(u8, cmd, "register")) {
         try agent.register(ctx, db, args[2..]);
     } else if (std.mem.eql(u8, cmd, "groups")) {

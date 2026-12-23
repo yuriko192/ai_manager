@@ -50,13 +50,13 @@ pub fn register(ctx: Ctx, db: Db, args: []const [:0]const u8) !void {
         try autoGroup(ctx, db, session, text);
     }
     const a = (try db.get(ctx.arena, session)).?;
-    showTitle(ctx, a) catch {};
+    show(ctx, a) catch {};
     try ctx.print("Registered \"{s}\" in group \"{s}\".\n", .{ a.title, a.group });
 }
 
-/// Shows the agent's title and whether it is working in the terminal's title.
-fn showTitle(ctx: Ctx, a: db_mod.Agent) !void {
-    if (a.tmux.len > 0) try tmux.setTitle(ctx, ctx.arena, a.tmux, a.displayTitle(), a.status == .working);
+/// Shows the agent's title, its group and whether it is working in tmux.
+fn show(ctx: Ctx, a: db_mod.Agent) !void {
+    if (a.tmux.len > 0) try tmux.show(ctx, ctx.arena, a.tmux, a.shown());
 }
 
 fn usage(ctx: Ctx, msg: []const u8) !void {
@@ -158,7 +158,7 @@ pub fn hook(ctx: Ctx, db: Db, name: []const u8) !void {
         const a = (try db.get(ctx.arena, id)) orelse return;
         if (a.status != .needs_input) return;
         try db.exec("UPDATE agents SET status='working', updated=?2 WHERE id=?1 AND status='needs_input'", .{ id, now });
-        return showTitle(ctx, (try db.get(ctx.arena, id)) orelse return);
+        return show(ctx, (try db.get(ctx.arena, id)) orelse return);
     }
     var busy = false;
     if (event != .SessionEnd) {
@@ -179,32 +179,32 @@ pub fn hook(ctx: Ctx, db: Db, name: []const u8) !void {
             const a = (try db.get(ctx.arena, id)).?;
             if (!a.registered) try remind(ctx);
             // After /clear the session holds a new conversation.
-            try showTitle(ctx, a);
+            try show(ctx, a);
         },
         .UserPromptSubmit => {
             try db.setStatus(id, .working, now);
             if (!(try db.get(ctx.arena, id)).?.registered) try remindAgain(ctx, db);
             const prompt = try util.clean(ctx.arena, string(input, "prompt"), 2000);
             // Skip slash commands and messages that Claude Code generates itself.
-            if (prompt.len == 0 or prompt[0] == '<' or prompt[0] == '/') return showTitle(ctx, (try db.get(ctx.arena, id)).?);
+            if (prompt.len == 0 or prompt[0] == '<' or prompt[0] == '/') return show(ctx, (try db.get(ctx.arena, id)).?);
             const title = try util.clean(ctx.arena, prompt, 80);
             try db.exec("UPDATE agents SET prompt=?2 WHERE id=?1 AND prompt=''", .{ id, prompt });
             try db.exec("UPDATE agents SET title=?2 WHERE id=?1 AND title=''", .{ id, title });
             try autoGroup(ctx, db, id, prompt);
-            try showTitle(ctx, (try db.get(ctx.arena, id)).?);
+            try show(ctx, (try db.get(ctx.arena, id)).?);
         },
         .Notification => {
             const kind = string(input, "notification_type");
             for ([_][]const u8{ "permission_prompt", "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input" }) |k| {
                 if (!std.mem.eql(u8, k, kind)) continue;
                 try db.setStatus(id, .needs_input, now);
-                return showTitle(ctx, (try db.get(ctx.arena, id)).?);
+                return show(ctx, (try db.get(ctx.arena, id)).?);
             }
         },
         .Stop, .StopFailure, .Interrupt => {
             if (tasksWithoutProcess(input)) |n| try db.setTasks(id, n);
             try db.setStatus(id, .idle, now);
-            try showTitle(ctx, (try db.get(ctx.arena, id)).?);
+            try show(ctx, (try db.get(ctx.arena, id)).?);
         },
         .SessionEnd => {
             // Drop sessions that were opened and closed without being used.

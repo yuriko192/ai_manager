@@ -49,7 +49,16 @@ const Dialog = enum { none, stop, remove, fork, regroup, new };
 /// Why the screen was closed.
 const Next = union(enum) { quit, attach: []const u8 };
 
-const accent: vaxis.Color = .{ .index = 6 };
+/// The TUI runs in a popup over an agent, and closes once another one is chosen.
+pub const Pick = struct {
+    /// The tmux client that shows the popup.
+    client: []const u8,
+    /// The session of the agent below it.
+    session: []const u8,
+};
+
+const accent: vaxis.Color = .{ .index = tmux.accent };
+const selected_style: vaxis.Style = .{ .fg = accent, .bold = true, .reverse = true };
 const dim: vaxis.Style = .{ .dim = true };
 const double_click_ms = 400;
 /// Nerd Font icons. Ghostty has them built in; other terminals need such a font.
@@ -81,10 +90,11 @@ pub fn printList(ctx: Ctx, db: Db) !void {
         try ctx.print("{s}\t{s}\t{s}\t{s}\t{s}\n", .{ a.id, a.status.label(), a.group, a.displayTitle(), a.cwd });
 }
 
-pub fn run(ctx: Ctx, db: Db) !void {
+pub fn run(ctx: Ctx, db: Db, pick: ?Pick) !void {
     var app: App = .{
         .ctx = ctx,
         .db = db,
+        .pick = pick,
         .data = .init(ctx.gpa),
         .frame = .init(ctx.gpa),
         .preview = .init(ctx.gpa),
@@ -95,6 +105,10 @@ pub fn run(ctx: Ctx, db: Db) !void {
     };
     defer app.deinit();
     if (!settings.installed(ctx)) app.say("Hooks are not installed, so agents cannot report. Run: aim hooks install", .{});
+    // Start at the agent below the popup.
+    if (pick) |p| for (try load(ctx, db, app.data.allocator())) |a| {
+        if (std.mem.eql(u8, a.tmux, p.session)) try app.selected_key.appendSlice(ctx.gpa, a.id);
+    };
     // Bring back the terminal's own title on exit. Saved once here, because
     // agents change the title each time one is opened.
     const stdout = std.Io.File.stdout();
@@ -117,6 +131,7 @@ pub fn run(ctx: Ctx, db: Db) !void {
 const App = struct {
     ctx: Ctx,
     db: Db,
+    pick: ?Pick,
 
     /// Holds agents and rows until the next reload.
     data: std.heap.ArenaAllocator,
@@ -422,6 +437,7 @@ const App = struct {
         if (key.matches(Key.page_up, .{})) return app.select(app.selected -| app.list_height);
         if (key.matches(Key.page_down, .{})) return app.select(app.selected + app.list_height);
         if (key.matches(Key.escape, .{})) {
+            if (app.pick != null and !app.search_open) return app.act(.quit);
             app.searching = false;
             app.search_open = false;
             app.search.clearRetainingCapacity();
@@ -747,17 +763,25 @@ const App = struct {
         const name = try util.clean(arena, try app.name.toOwnedContents(arena), 40);
         if (name.len == 0) return;
         if (app.current()) |a| {
-            try app.db.setGroup(a.id, name, true);
+            try app.setGroup(a, name);
         } else if (app.currentGroup()) |g| {
             // Also those that this list leaves out, so that the group stays together.
             const query = try app.search.toOwnedContents(arena);
             for (app.agents) |a| {
-                if (std.mem.eql(u8, groupName(a), g.name) and matches(a, query)) try app.db.setGroup(a.id, name, true);
+                if (std.mem.eql(u8, groupName(a), g.name) and matches(a, query)) try app.setGroup(a, name);
             }
             app.selected_key.clearRetainingCapacity();
             try app.selected_key.appendSlice(app.ctx.gpa, name);
         }
         try app.reload();
+    }
+
+    fn setGroup(app: *App, a: Agent, name: []const u8) !void {
+        try app.db.setGroup(a.id, name, true);
+        var moved = a;
+        moved.group = name;
+        // Its tab moves to the other group.
+        if (a.tmux.len > 0) try tmux.show(app.ctx, app.data.allocator(), a.tmux, moved.shown());
     }
 
     fn copyId(app: *App) !void {
@@ -821,14 +845,17 @@ const App = struct {
         const arena = app.data.allocator();
         const inside = ctx.env.get("TMUX") != null;
         if (session.len > 0) {
-            if (try app.db.get(arena, app.selected_key.items)) |a|
-                try tmux.setTitle(ctx, arena, session, a.displayTitle(), a.status == .working)
-            else
-                try tmux.setTitle(ctx, arena, session, "New agent", false);
+            if (try app.db.get(arena, app.selected_key.items)) |a| try tmux.show(ctx, arena, session, a.shown());
+            // The keys may be those of an older version of aim.
+            try tmux.applyKeys(ctx, arena);
             // Tells the Back button where to go.
             const name = try std.fmt.allocPrint(arena, "={s}:", .{session});
             if (inside) {
-                const here = try tmux.run(ctx, arena, &.{ "display-message", "-p", "#{session_name}" });
+                const here = try tmux.run(ctx, arena, if (app.pick) |p|
+                    // The popup closes, so go where the agent below it goes.
+                    &.{ "display-message", "-p", "-t", try std.fmt.allocPrint(arena, "={s}:", .{p.session}), "#{@aim_return}" }
+                else
+                    &.{ "display-message", "-p", "#{session_name}" });
                 _ = try tmux.run(ctx, arena, &.{ "set-option", "-t", name, "@aim_return", std.mem.trim(u8, here.out, "\n") });
             } else _ = try tmux.run(ctx, arena, &.{ "set-option", "-u", "-t", name, "@aim_return" });
         }
@@ -836,8 +863,14 @@ const App = struct {
             app.next = .{ .attach = try ctx.gpa.dupe(u8, target) };
             return;
         }
-        const r = try tmux.run(ctx, arena, &.{ "switch-client", "-t", target });
-        if (!r.ok) app.say("tmux: {s}", .{r.err});
+        const r = try tmux.run(ctx, arena, if (app.pick) |p|
+            &.{ "switch-client", "-c", p.client, "-t", target }
+        else
+            &.{ "switch-client", "-t", target });
+        if (!r.ok) app.say("tmux: {s}", .{r.err}) else if (app.pick != null) {
+            app.next = .quit;
+            return;
+        }
         try app.reload();
         try app.select(app.selected);
     }
@@ -952,13 +985,13 @@ const App = struct {
             const line = win.child(.{ .y_off = y, .height = 1 });
             try app.hit(line, .{ .row = i });
             const on = i == app.selected;
-            if (on) line.fill(.{ .style = .{ .reverse = true } });
+            if (on) line.fill(.{ .style = selected_style });
             switch (app.rows[i]) {
                 .group => |gi| {
                     const g = app.groups[gi];
                     const folded = app.isFolded(g.name);
-                    const col = text(line, 0, 0, if (folded) "▸ " else "▾ ", .{ .fg = accent, .reverse = on });
-                    const after = text(line, 0, col, g.name, .{ .fg = accent, .bold = true, .reverse = on });
+                    const col = text(line, 0, 0, if (folded) "▸ " else "▾ ", if (on) selected_style else .{ .fg = accent });
+                    const after = text(line, 0, col, g.name, if (on) selected_style else .{ .fg = accent, .bold = true });
                     const n = g.members.items.len;
                     const running = switch (app.list) {
                         .active => try std.fmt.allocPrint(arena, "  {d} running", .{n}),
@@ -969,18 +1002,16 @@ const App = struct {
                         try std.fmt.allocPrint(arena, "{s}, {d} waiting", .{ running, g.waiting })
                     else
                         running;
-                    _ = text(line, 0, after, count, .{ .dim = !on, .reverse = on });
+                    _ = text(line, 0, after, count, if (on) selected_style else dim);
                 },
                 .agent => |ai| {
                     const a = app.agents[ai];
-                    var icon = statusStyle(a.status);
-                    icon.reverse = on;
-                    const col = text(line, 0, 2, statusIcon(a.status), icon);
+                    const col = text(line, 0, 2, statusIcon(a.status), if (on) selected_style else statusStyle(a.status));
                     const age = try ageText(arena, now - a.updated);
                     const age_col = line.width -| @as(u16, @intCast(age.len)) -| 1;
                     const title = line.child(.{ .x_off = col + 1, .width = age_col -| (col + 2) });
-                    _ = text(title, 0, 0, a.displayTitle(), .{ .dim = a.status == .ended and !on, .reverse = on });
-                    _ = text(line, 0, age_col, age, .{ .dim = !on, .reverse = on });
+                    _ = text(title, 0, 0, a.displayTitle(), if (on) selected_style else .{ .dim = a.status == .ended });
+                    _ = text(line, 0, age_col, age, if (on) selected_style else dim);
                 },
             }
         }
@@ -995,11 +1026,12 @@ const App = struct {
         };
     }
 
+    /// Only agents that work or wait have a colour of their own.
     fn statusStyle(s: db_mod.Status) vaxis.Style {
         return switch (s) {
             .starting, .working => .{ .fg = .{ .index = 2 } },
             .needs_input => .{ .fg = .{ .index = 3 }, .bold = true },
-            .idle => .{ .fg = .{ .index = 4 } },
+            .idle => .{},
             .ended => dim,
         };
     }
@@ -1056,7 +1088,7 @@ const App = struct {
     fn button(app: *App, win: vaxis.Window, x: u16, y: u16, label: []const u8, action: Action, main: bool) !u16 {
         const w = win.gwidth(label) + 2;
         const b = win.child(.{ .x_off = x, .y_off = y, .width = w, .height = 1 });
-        const style: vaxis.Style = .{ .reverse = true, .bold = main, .fg = if (main) accent else .default };
+        const style: vaxis.Style = if (main) selected_style else .{ .fg = accent };
         b.fill(.{ .style = style });
         _ = text(b, 0, 1, label, style);
         try app.hit(b, .{ .action = action });
@@ -1137,11 +1169,12 @@ const App = struct {
         while (y < list.height and b.scroll + y < b.names.len) : (y += 1) {
             const i = b.scroll + y;
             const line = list.child(.{ .y_off = y, .height = 1 });
-            const style: vaxis.Style = .{ .reverse = b.highlighted == i, .dim = !app.browsing and b.highlighted != i };
+            const on_line = b.highlighted == i;
+            const style: vaxis.Style = if (on_line) selected_style else .{ .dim = !app.browsing };
             line.fill(.{ .style = style });
             var icon_style = style;
             icon_style.fg = accent;
-            const after = text(line, 0, 2, if (b.highlighted == i) open_folder_icon else folder_icon, icon_style);
+            const after = text(line, 0, 2, if (on_line) open_folder_icon else folder_icon, icon_style);
             _ = text(line, 0, text(line, 0, after, b.names[i], style), "/", style);
             try app.hit(line, .{ .folder = i });
         }

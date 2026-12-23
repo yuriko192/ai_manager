@@ -2,6 +2,7 @@
 //! handful of functions are needed.
 const std = @import("std");
 const signature = @import("signature.zig");
+const tmux = @import("tmux.zig");
 
 const Sqlite = opaque {};
 const CStmt = opaque {};
@@ -70,6 +71,10 @@ pub const Agent = struct {
 
     pub fn displayTitle(a: Agent) []const u8 {
         return if (a.title.len > 0) a.title else "New agent";
+    }
+
+    pub fn shown(a: Agent) tmux.Shown {
+        return .{ .title = a.displayTitle(), .group = a.group, .working = a.status == .working };
     }
 
     /// The tmux target of a running agent, or null if it is not in tmux.

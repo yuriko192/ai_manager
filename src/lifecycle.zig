@@ -120,5 +120,6 @@ pub fn start(ctx: Ctx, arena: Allocator, db: Db, how: Start) !Started {
         if (how == .blank or how == .forked) try db.remove(id);
         return .{ .failed = try std.fmt.allocPrint(arena, "tmux: {s}", .{r.err}) };
     }
+    if (try db.get(arena, id)) |a| try tmux.show(ctx, arena, session, a.shown());
     return .{ .ok = .{ .id = id, .session = session } };
 }
