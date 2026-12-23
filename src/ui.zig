@@ -1202,7 +1202,7 @@ const App = struct {
         var x: u16 = 1;
         x = try app.button(win, x, 0, "Open (l)", .open, true);
         x = try app.button(win, x, 0, "New (n)", .new, false);
-        x = try app.button(win, x, 0, "Regroup (r)", .regroup, false);
+        x = try app.button(win, x, 0, if (app.currentGroup() != null) "Rename (r)" else "Regroup (r)", .regroup, false);
         x = try app.button(win, x, 0, if (ended) "Remove (x)" else "Stop (x)", .stop, false);
         x = try app.button(win, x, 0, "Search (s)", .search, false);
         x = try app.button(win, x, 0, "Scan (c)", .scan, false);
