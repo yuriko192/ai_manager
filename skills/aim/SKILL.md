@@ -5,7 +5,7 @@ description: Register the task you are working on with the user's agent manager 
 
 # Register your task with aim
 
-`aim` is the user's agent manager. It lists every agent session, grouped by similar tasks. Your registration is what the user reads and searches.
+`aim` is the user's agent manager. It lists every agent session, grouped by project. Your registration is what the user reads and searches.
 
 ## When to register
 
@@ -21,11 +21,11 @@ Do not register for greetings, quick questions or each small step. If you are a 
 2. Register:
 
 ```
-aim register --title "Fix login timeout" --group "auth" --summary "Token expiry check uses < instead of <="
+aim register --title "Fix login timeout" --group "web shop" --summary "Token expiry check uses < instead of <="
 ```
 
 - `--title`: the task in 3 to 8 words. Say what is being done, not which files.
-- `--group`: reuse an existing group when the task is about the same feature, bug or area. Otherwise name the topic in 1 to 3 words, such as "login", and not the kind of work, such as "docs" or "bugfix". If you leave it out, aim picks a group.
+- `--group`: the name of the project that the task changes, in lowercase words, usually from its folder, such as "web shop" for `~/web_shop`. Not the feature or the kind of work. Reuse an existing group only when it is for the same project. Check its folders, because a similar title is not enough. If you leave it out, aim picks a group.
 - `--summary`: one sentence of context that the user would search for.
 
 Run it as a command of its own. Joined to other commands with `;` or `&&`, it needs the user's permission.

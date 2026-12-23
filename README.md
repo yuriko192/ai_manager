@@ -2,7 +2,7 @@
 
 A terminal app to find, open and start AI agents.
 
-Agents register what they are working on. `aim` groups similar tasks, lets you search them, and opens any agent in a tmux session. You can leave an agent and it keeps working.
+Agents register what they are working on. `aim` groups them by project, lets you search them, and opens any agent in a tmux session. You can leave an agent and it keeps working.
 
 ```
 ╭─ All  Active 3  Inactive 8 ╮╭────────────────────────────────────────────╮
@@ -289,7 +289,7 @@ Use `make install HOST=127.0.0.1` to keep the server on this computer. `PORT` ch
 
 ## How it works
 
-- **Registration:** hooks remind each agent to run `aim register` when it gets a task. The agent joins an existing group or names a new one. Sessions that do not register are titled with their first prompt and grouped by similar wording within the same folder.
+- **Registration:** hooks remind each agent to run `aim register` when it gets a task. The agent uses the name of its project as the group. An agent that you start in the folder of the selected agent begins in the same group. Sessions that do not register are titled with their first prompt and grouped by similar wording within the same folder.
 - **Status:** Claude Code's hooks report when an agent is working, needs input, is idle or has ended.
 - **tmux:** agents run in your normal tmux server with your own config. `aim` changes no config files. Its sessions have their own status bar, and use a separate key table, so global bindings such as `Ctrl+h` reach the agent and still work everywhere else.
 - **Server-wide tmux settings:** for keys such as `Shift+Enter`, `aim` turns on `extended-keys` and may add an entry to `terminal-features`. tmux has no per-session version of these. They last until the tmux server stops.

@@ -101,7 +101,7 @@ pub fn start(ctx: Ctx, arena: Allocator, db: Db, how: Start) !Started {
 
     try db.ensure(id, cwd, now);
     switch (how) {
-        .blank => |b| if (b.group.len > 0) try db.setGroup(id, b.group, true),
+        .blank => |b| if (b.group.len > 0) try db.setGroup(id, b.group, false),
         .resumed, .attached => {},
         .forked => |a| {
             try db.exec("UPDATE agents SET title=?2, summary=?3, prompt=?4 WHERE id=?1", .{ id, a.title, a.summary, a.prompt });

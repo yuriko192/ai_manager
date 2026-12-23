@@ -891,7 +891,7 @@ const App = struct {
                         else if (!folders.isFolder(app.ctx, path))
                             try std.fmt.allocPrint(arena, "There is no folder {s}", .{path})
                         else if (std.Io.Dir.cwd().access(app.ctx.io, path, .{ .execute = true })) |_|
-                            return app.start(.{ .blank = .{ .folder = path, .group = if (app.near()) |a| a.group else "" } })
+                            return app.start(.{ .blank = .{ .folder = path, .group = app.groupFor(path) } })
                         else |_|
                             try std.fmt.allocPrint(arena, "You are not allowed to use {s}", .{path});
                         app.say("{s}", .{problem});
@@ -1015,6 +1015,12 @@ const App = struct {
             app.say("Stopped idle agents: {d}. To resume one, open it from the inactive agents.", .{r.stopped});
         } else app.say("There are no idle agents to stop.", .{});
         try app.reload();
+    }
+
+    /// The group near the selection, but only for the same folder: another folder is another project.
+    fn groupFor(app: *App, folder: []const u8) []const u8 {
+        const a = app.near() orelse return "";
+        return if (std.mem.eql(u8, a.cwd, folder)) a.group else "";
     }
 
     /// The selected agent, or the first one of the selected group.

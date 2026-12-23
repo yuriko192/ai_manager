@@ -379,18 +379,18 @@ pub const Db = struct {
         return claimed;
     }
 
-    pub const Group = struct { name: []const u8, titles: []const u8 };
+    pub const Group = struct { name: []const u8, titles: []const u8, folders: []const u8 };
 
-    /// Recently used groups with a few of their titles.
+    /// Recently used groups with a few of their titles and folders.
     pub fn groups(db: Db, arena: std.mem.Allocator, limit: i64) ![]Group {
         const s = try db.prepare(
-            \\SELECT grp, substr(group_concat(title, '; '),1,160) FROM (SELECT grp,title,updated FROM agents WHERE grp<>'' ORDER BY updated DESC)
+            \\SELECT grp, substr(group_concat(title, '; '),1,160), substr(group_concat(DISTINCT cwd),1,160) FROM (SELECT grp,title,cwd,updated FROM agents WHERE grp<>'' ORDER BY updated DESC)
             \\GROUP BY grp ORDER BY max(updated) DESC LIMIT ?1
         , .{limit});
         defer _ = sqlite3_finalize(s);
         var out: std.ArrayList(Group) = .empty;
         while (sqlite3_step(s) == ROW)
-            try out.append(arena, .{ .name = try text(arena, s, 0), .titles = try text(arena, s, 1) });
+            try out.append(arena, .{ .name = try text(arena, s, 0), .titles = try text(arena, s, 1), .folders = try text(arena, s, 2) });
         return out.items;
     }
 };
