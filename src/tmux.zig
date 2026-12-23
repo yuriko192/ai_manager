@@ -109,7 +109,7 @@ pub fn create(
     if (r.ok) {
         if (env_map) |map| try setEnvironment(ctx, arena, target, map);
         // Until the agent reports, so that Back is there from the start.
-        try show(ctx, arena, name, .{ .title = "New agent", .group = "", .working = false });
+        try show(ctx, arena, name, .{ .title = "New agent", .working = false });
         args.clearRetainingCapacity();
         try args.appendSlice(arena, &.{ "respawn-pane", "-k", "-t", target, "-c", folder, "--" });
         try args.appendSlice(arena, argv);
@@ -153,21 +153,20 @@ const selected = "noreverse bold";
 /// that of `status-style`.
 const button = "bold fg=terminal";
 
-/// The status line of aim's sessions: Back, a tab for each agent in the group whose key is
-/// `{s}`, the button for all agents, the windows if the user made more, and the user's own
-/// right side if there is space.
+/// The status line of aim's sessions: Back, a tab for each of aim's sessions, the button for
+/// all agents, the windows if the user made more, and the user's own right side if there is space.
 const status_line =
     "#[align=left range=left " ++ button ++ "] < Back #[norange default]" ++
     "#[list=on]#[list=left-marker]<#[list=right-marker]>#[list=on]" ++
-    // Oldest first, so that tabs keep their place.
-    "#{S/i:#{?#{==:#{@aim_group},{s}},#[range=session|#{session_id}] #{=/20/…:@aim_title} #[norange default]│,}," ++
+    // Oldest first, so that tabs keep their place. Only aim's sessions have a title.
+    "#{S/i:#{?#{!=:#{@aim_title},},#[range=session|#{session_id}] #{=/20/…:@aim_title} #[norange default]│,}," ++
     "#[range=session|#{session_id} list=focus " ++ selected ++ "] " ++ scrolling_title ++ " #[norange list=on default]│}" ++
     "#[nolist align=right range=user|" ++ all_button ++ " " ++ button ++ "] All ▾ #[norange default]" ++
     "#{?#{e|>|:#{session_windows},1},#{W:#[range=window|#{window_index}] #{window_index}:#{q/h:window_name} #[norange default]│," ++
     "#[range=window|#{window_index} " ++ selected ++ "] #{window_index}:#{q/h:window_name} #[norange default]│},}" ++
     "#{?#{e|<|:#{client_width},100},,#{T;=/#{status-right-length}:status-right}}";
 
-pub const Shown = struct { title: []const u8, group: []const u8, working: bool };
+pub const Shown = struct { title: []const u8, working: bool };
 
 /// Shows the agent in the status line and in the terminal's title, there after an animation
 /// if it is working, or else after the agent's own status symbol.
@@ -178,18 +177,15 @@ pub fn show(ctx: Ctx, arena: std.mem.Allocator, session: []const u8, agent: Show
     // The status line reads `#[` as the start of a style, and tmux cannot escape a shortened text.
     const title = try std.mem.replaceOwned(u8, arena, std.mem.trimEnd(u8, agent.title, "; "), "#[", "# [");
     const format = if (agent.working) working_symbol ++ "#{@aim_title}" else status_symbol ++ "#{@aim_title}";
-    // The name of a group can hold characters that end a tmux format, so tmux compares hashes.
-    const group = try std.fmt.allocPrint(arena, "{x:0>16}", .{std.hash.Wyhash.hash(0, agent.group)});
     _ = try run(ctx, arena, &.{
-        "set-option", "-t", target, "@aim_title",        title,                                                          ";",
-        "set-option", "-t", target, "@aim_group",        group,                                                          ";",
-        "set-option", "-t", target, "set-titles-string", format,                                                         ";",
-        "set-option", "-t", target, "set-titles",        "on",                                                           ";",
-        "set-option", "-t", target, "status",            "on",                                                           ";",
-        "set-option", "-t", target, "status-style",      bar_style,                                                      ";",
+        "set-option", "-t", target, "@aim_title",        title,       ";",
+        "set-option", "-t", target, "set-titles-string", format,      ";",
+        "set-option", "-t", target, "set-titles",        "on",        ";",
+        "set-option", "-t", target, "status",            "on",        ";",
+        "set-option", "-t", target, "status-style",      bar_style,   ";",
         // Moves the scrolling title and the animation.
-        "set-option", "-t", target, "status-interval",   "1",                                                            ";",
-        "set-option", "-t", target, "status-format[0]",  try std.mem.replaceOwned(u8, arena, status_line, "{s}", group),
+        "set-option", "-t", target, "status-interval",   "1",         ";",
+        "set-option", "-t", target, "status-format[0]",  status_line,
     });
 }
 

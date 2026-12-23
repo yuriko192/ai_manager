@@ -778,10 +778,6 @@ const App = struct {
 
     fn setGroup(app: *App, a: Agent, name: []const u8) !void {
         try app.db.setGroup(a.id, name, true);
-        var moved = a;
-        moved.group = name;
-        // Its tab moves to the other group.
-        if (a.tmux.len > 0) try tmux.show(app.ctx, app.data.allocator(), a.tmux, moved.shown());
     }
 
     fn copyId(app: *App) !void {

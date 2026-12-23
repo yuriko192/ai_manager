@@ -75,9 +75,9 @@ Scripts and commands such as `claude -p` and `claude mcp` still run without tmux
 
 ### Switch between agents
 
-The tmux status bar shows a tab for each running agent of the same group. Click a tab to switch to that agent. The title of the open agent scrolls if it is long.
+The tmux status bar shows a tab for each agent that runs in tmux. Click a tab to switch to that agent. The title of the open agent scrolls if it is long.
 
-Click **All** at the right to choose from all agents, in a popup with the same list as `aim`. `Esc` closes it.
+Click **All** at the right to choose from all agents, in a popup with the same grouped list as `aim`. `Esc` closes it.
 
 ### Return from an agent
 

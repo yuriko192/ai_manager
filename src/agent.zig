@@ -54,7 +54,7 @@ pub fn register(ctx: Ctx, db: Db, args: []const [:0]const u8) !void {
     try ctx.print("Registered \"{s}\" in group \"{s}\".\n", .{ a.title, a.group });
 }
 
-/// Shows the agent's title, its group and whether it is working in tmux.
+/// Shows the agent's title and whether it is working in tmux.
 fn show(ctx: Ctx, a: db_mod.Agent) !void {
     if (a.tmux.len > 0) try tmux.show(ctx, ctx.arena, a.tmux, a.shown());
 }

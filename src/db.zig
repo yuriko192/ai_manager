@@ -74,7 +74,7 @@ pub const Agent = struct {
     }
 
     pub fn shown(a: Agent) tmux.Shown {
-        return .{ .title = a.displayTitle(), .group = a.group, .working = a.status == .working };
+        return .{ .title = a.displayTitle(), .working = a.status == .working };
     }
 
     /// The tmux target of a running agent, or null if it is not in tmux.
