@@ -747,7 +747,7 @@ const App = struct {
                 const path = if (app.near()) |a| a.cwd else try std.process.currentPathAlloc(app.ctx.io, arena);
                 try app.browser.show(app.ctx, path, null);
                 try app.folderChanged();
-                app.browsing = false;
+                app.browsing = true;
                 app.last_folder_click = null;
                 app.dialog = .new;
             },
