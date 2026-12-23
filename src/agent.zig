@@ -249,7 +249,7 @@ fn takeOver(ctx: Ctx, db: Db, id: []const u8, job: background.Job) !bool {
 /// Records which process and tmux pane the session runs in.
 fn locate(ctx: Ctx, db: Db, id: []const u8, job: ?background.Job) !void {
     const reported = std.fmt.parseInt(i64, ctx.env.get("CLAUDE_PID") orelse "0", 10) catch 0;
-    var pid: i64 = std.os.linux.getppid();
+    var pid: i64 = std.c.getppid();
     var start: i64 = 0;
     while (util.proc(ctx, ctx.arena, pid)) |p| {
         // In the background the process has another name, and its parent is Claude Code's daemon.

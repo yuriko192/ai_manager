@@ -1,15 +1,14 @@
-//! Runs `aim serve` in the background, as a systemd user service.
+//! Runs `aim serve` in the background, as a service of the operating system.
 const std = @import("std");
 const serve = @import("serve.zig");
+const service = @import("platform.zig").service;
 const util = @import("util.zig");
 const Ctx = util.Ctx;
 const IpAddress = std.Io.net.IpAddress;
 
-const service = "aim";
-
 pub const Command = enum { start, stop, restart, status, logs };
 
-/// `args` come after the command. Only `logs` uses them, as options for journalctl.
+/// `args` come after the command. Only `logs` uses them, as options for the program that shows them.
 pub fn run(ctx: Ctx, command: Command, args: []const [:0]const u8) !void {
     const ok = switch (command) {
         .start => try start(ctx),
@@ -20,7 +19,7 @@ pub fn run(ctx: Ctx, command: Command, args: []const [:0]const u8) !void {
             if (!try status(ctx)) std.process.exit(3);
             return;
         },
-        .logs => return logs(ctx, args),
+        .logs => return service.logs(ctx, args),
     };
     if (!ok) std.process.exit(1);
 }
@@ -38,9 +37,7 @@ pub fn start(ctx: Ctx) !bool {
         try ctx.print("Another server is running at https://{f}, such as `aim serve` or `make serve`. Stop it first.\n", .{address});
         return false;
     }
-    // systemd refuses to start a service that failed too often. This clears the count.
-    _ = try systemctl(ctx, &.{ "reset-failed", service }, .ignore);
-    if (!try systemctl(ctx, &.{ "start", service }, .inherit)) return false;
+    const started = try service.start(ctx) orelse return false;
 
     for (0..100) |_| {
         if (!try isRunning(ctx)) break;
@@ -51,13 +48,12 @@ pub fn start(ctx: Ctx) !bool {
         try ctx.io.sleep(.fromMilliseconds(50), .awake);
     }
     try ctx.print("The server does not answer. Its last messages:\n", .{});
-    const this_start = try std.fmt.allocPrint(ctx.arena, "_SYSTEMD_INVOCATION_ID={s}", .{try property(ctx, "InvocationID")});
-    _ = try succeeds(ctx, &.{ "journalctl", "--user", "--no-pager", "--output=cat", "--lines=15", this_start }, .inherit);
+    try service.printMessages(ctx, started);
     return false;
 }
 
 fn stop(ctx: Ctx) !bool {
-    if (!try systemctl(ctx, &.{ "stop", service }, .inherit)) return false;
+    if (!try service.stop(ctx)) return false;
     try ctx.print("Stopped\n", .{});
     return true;
 }
@@ -65,12 +61,12 @@ fn stop(ctx: Ctx) !bool {
 fn status(ctx: Ctx) !bool {
     const address = try serviceAddress(ctx) orelse try serve.parseAddress("127.0.0.1", serve.default_port);
     if (try isRunning(ctx)) {
-        try ctx.print("Running at https://{f} since {s}\n", .{ address, try property(ctx, "ActiveEnterTimestamp") });
+        try ctx.print("Running at https://{f} since {s}\n", .{ address, try service.since(ctx) });
         return true;
     }
     if (serve.isAnswering(ctx, address)) {
         try ctx.print("Not running in the background, but another server is running at https://{f}, such as `aim serve`\n", .{address});
-    } else if (try systemctl(ctx, &.{ "--quiet", "is-failed", service }, .ignore)) {
+    } else if (try service.hasFailed(ctx)) {
         try ctx.print("Stopped after an error. Run `aim logs` to see it.\n", .{});
     } else {
         try ctx.print("Not running\n", .{});
@@ -78,24 +74,16 @@ fn status(ctx: Ctx) !bool {
     return false;
 }
 
-fn logs(ctx: Ctx, args: []const [:0]const u8) !void {
-    var argv: std.ArrayList([]const u8) = .empty;
-    try argv.appendSlice(ctx.arena, &.{ "journalctl", "--user", "--unit=" ++ service, "--no-pager", "--no-hostname", "--lines=100" });
-    for (args) |a| try argv.append(ctx.arena, a);
-    return std.process.replace(ctx.io, .{ .argv = argv.items });
-}
-
 pub const Endpoint = struct { host: []const u8 = serve.default_host, port: []const u8 = serve.default_port };
 
 /// Where the installed service listens. Null if it is not installed.
 pub fn endpoint(ctx: Ctx) !?Endpoint {
-    const command = try property(ctx, "ExecStart");
-    if (command.len == 0) return null;
+    const words = try service.arguments(ctx) orelse return null;
     var found: Endpoint = .{};
-    var words = std.mem.tokenizeScalar(u8, command, ' ');
-    while (words.next()) |word| {
-        if (std.mem.eql(u8, word, "--host")) found.host = words.next() orelse break;
-        if (std.mem.eql(u8, word, "--port")) found.port = words.next() orelse break;
+    for (words, 1..) |word, next| {
+        if (next == words.len) break;
+        if (std.mem.eql(u8, word, "--host")) found.host = words[next];
+        if (std.mem.eql(u8, word, "--port")) found.port = words[next];
     }
     return found;
 }
@@ -109,28 +97,4 @@ fn serviceAddress(ctx: Ctx) !?IpAddress {
     return serve.parseAddress(host, found.port) catch try serve.parseAddress("127.0.0.1", serve.default_port);
 }
 
-pub fn isRunning(ctx: Ctx) !bool {
-    return systemctl(ctx, &.{ "--quiet", "is-active", service }, .ignore);
-}
-
-fn property(ctx: Ctx, name: []const u8) ![]const u8 {
-    const r = try std.process.run(ctx.arena, ctx.io, .{
-        .argv = &.{ "systemctl", "--user", "show", service, "--value", "--property", name },
-    });
-    return std.mem.trim(u8, r.stdout, " \n");
-}
-
-const Output = enum { inherit, ignore };
-
-fn systemctl(ctx: Ctx, args: []const []const u8, output: Output) !bool {
-    return succeeds(ctx, try std.mem.concat(ctx.arena, []const u8, &.{ &.{ "systemctl", "--user" }, args }), output);
-}
-
-fn succeeds(ctx: Ctx, argv: []const []const u8, output: Output) !bool {
-    var child = try switch (output) {
-        .inherit => std.process.spawn(ctx.io, .{ .argv = argv }),
-        .ignore => std.process.spawn(ctx.io, .{ .argv = argv, .stdout = .ignore, .stderr = .ignore }),
-    };
-    const term = try child.wait(ctx.io);
-    return term.success();
-}
+pub const isRunning = service.isRunning;

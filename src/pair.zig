@@ -46,7 +46,7 @@ fn pair(ctx: Ctx, db: Db, args: []const [:0]const u8) !bool {
     var code_buf: [base64.calcSize(bytes.len)]u8 = undefined;
     const code = base64.encode(&code_buf, &bytes);
     const code_hash = hashCode(code);
-    const pid = std.os.linux.getpid();
+    const pid = std.c.getpid();
     const process = util.proc(ctx, ctx.arena, pid) orelse return error.NoProcess;
     const expires = ctx.now() + time_limit;
     try db.addPairing(.{ .code_hash = &code_hash, .expires = expires, .pid = pid, .pid_start = process.start, .device = 0 });

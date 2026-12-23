@@ -19,10 +19,10 @@ Agents register what they are working on. `aim` groups similar tasks, lets you s
 
 ## Requirements
 
-- Linux
+- Linux or macOS
 - Zig 0.17.1
 - tmux (tested with 3.8a)
-- systemd, to run the web server in the background
+- On Linux: systemd, to run the web server in the background. On macOS, launchd does this
 - SQLite 3, OpenSSL 3 or newer and libqrencode, including their development files
 - [Claude Code](https://claude.com/claude-code), the only agent supported so far
 - Optional: a Nerd Font for the folder icons. Ghostty has them built in.
@@ -121,7 +121,7 @@ aim hooks uninstall    Remove them
 
 ## Control the agents from other devices
 
-A web server lets other devices show and control the agents, for example a dashboard on a tablet. `make install` sets it up as a systemd user service. It is off until you start it:
+A web server lets other devices show and control the agents, for example a dashboard on a tablet. `make install` sets it up as a systemd user service, or on macOS as a launchd agent. It is off until you start it:
 
 ```sh
 aim start      # start the server in the background
@@ -131,7 +131,7 @@ aim status     # show whether it is running
 aim logs       # show its last messages. Add -f to follow them
 ```
 
-The server does not start at login. After a crash systemd starts it again. It stops when you log out. Stopping it does not stop the agents.
+The server does not start at login. After a crash it starts again. It stops when you log out. Stopping it does not stop the agents.
 
 The server looks for `claude` in the `PATH` of the shell where you ran `make install`. Run that again if `claude` moves to another folder.
 
@@ -279,7 +279,19 @@ Titles, summaries, folders, the first prompt of each session, and the secrets of
 ```sh
 aim hooks uninstall
 aim stop
-rm ~/.local/share/systemd/user/aim.service
 rm ~/.local/bin/aim
 rm -r ~/.claude/skills/aim ~/.local/share/aim
+```
+
+Then remove the service. On Linux:
+
+```sh
+rm ~/.local/share/systemd/user/aim.service
+```
+
+On macOS:
+
+```sh
+rm -r ~/Library/Application\ Support/aim
+rm ~/Library/Logs/aim.log
 ```

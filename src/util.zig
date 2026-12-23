@@ -1,4 +1,5 @@
 const std = @import("std");
+const process = @import("platform.zig").process;
 
 /// Shared state for one run of the program.
 pub const Ctx = struct {
@@ -71,33 +72,8 @@ pub fn uuid(io: std.Io, arena: std.mem.Allocator) ![]const u8 {
 
 pub const Proc = struct { comm: []const u8, ppid: i64, session: i64, start: i64 };
 
-/// Reads /proc/<pid>/stat. Null if the process is gone.
-pub fn proc(ctx: Ctx, arena: std.mem.Allocator, pid: i64) ?Proc {
-    if (pid <= 0) return null;
-    var path_buf: [64]u8 = undefined;
-    const path = std.fmt.bufPrint(&path_buf, "/proc/{d}/stat", .{pid}) catch return null;
-    // Files in /proc report a size of zero, so read until the end instead of trusting it.
-    var file = std.Io.Dir.openFileAbsolute(ctx.io, path, .{}) catch return null;
-    defer file.close(ctx.io);
-    var buf: [1024]u8 = undefined;
-    var reader = file.readerStreaming(ctx.io, &buf);
-    const data = reader.interface.allocRemaining(arena, .limited(4096)) catch return null;
-    const open = std.mem.indexOfScalar(u8, data, '(') orelse return null;
-    const close = std.mem.lastIndexOfScalar(u8, data, ')') orelse return null;
-    var it = std.mem.tokenizeScalar(u8, data[close + 1 ..], ' ');
-    var out: Proc = .{ .comm = data[open + 1 .. close], .ppid = 0, .session = 0, .start = 0 };
-    var i: usize = 0;
-    while (it.next()) |f| : (i += 1) switch (i) {
-        1 => out.ppid = std.fmt.parseInt(i64, f, 10) catch return null,
-        3 => out.session = std.fmt.parseInt(i64, f, 10) catch return null,
-        19 => {
-            out.start = std.fmt.parseInt(i64, f, 10) catch return null;
-            return out;
-        },
-        else => {},
-    };
-    return null;
-}
+/// Null if the process is gone.
+pub const proc = process.get;
 
 /// True if the recorded process still runs. The start time guards against pid reuse.
 pub fn alive(ctx: Ctx, arena: std.mem.Allocator, pid: i64, start: i64) bool {
@@ -111,15 +87,23 @@ pub fn alive(ctx: Ctx, arena: std.mem.Allocator, pid: i64, start: i64) bool {
 pub fn runsCommand(ctx: Ctx, arena: std.mem.Allocator, pid: i64, start: i64) bool {
     const agent = proc(ctx, arena, pid) orelse return true;
     if (agent.start != start) return true;
-    var dir = std.Io.Dir.openDirAbsolute(ctx.io, "/proc", .{ .iterate = true }) catch return true;
-    defer dir.close(ctx.io);
-    var it = dir.iterate();
-    while (it.next(ctx.io) catch return true) |entry| {
-        const child = std.fmt.parseInt(i64, entry.name, 10) catch continue;
+    for (process.pids(ctx, arena) catch return true) |child| {
         const p = proc(ctx, arena, child) orelse continue;
-        if (p.ppid == pid and p.session != agent.session) return true;
+        if (p.ppid == pid and p.session != agent.session and !process.isHelper(ctx, arena, child)) return true;
     }
     return false;
+}
+
+pub const Output = enum { inherit, ignore };
+
+/// Runs the program and returns whether it succeeded.
+pub fn succeeds(ctx: Ctx, argv: []const []const u8, output: Output) !bool {
+    var child = try switch (output) {
+        .inherit => std.process.spawn(ctx.io, .{ .argv = argv }),
+        .ignore => std.process.spawn(ctx.io, .{ .argv = argv, .stdout = .ignore, .stderr = .ignore }),
+    };
+    const term = try child.wait(ctx.io);
+    return term.success();
 }
 
 pub fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {

@@ -2,8 +2,10 @@ PREFIX ?= $(HOME)/.local
 HOST ?= 0.0.0.0
 PORT ?= 6969
 CLAUDE_DIR ?= $(if $(CLAUDE_CONFIG_DIR),$(CLAUDE_CONFIG_DIR),$(HOME)/.claude)
+OS := $(shell uname)
+PLIST = $(DESTDIR)$(HOME)/Library/Application Support/aim/aim.plist
 
-.PHONY: build run serve install skills
+.PHONY: build run serve install install-bin install-service-Linux install-service-Darwin skills
 
 build:
 	zig build
@@ -15,18 +17,35 @@ run: build
 serve:
 	zig build run -- serve --host "$(HOST)" --port "$(PORT)"
 
-# Installs the `aim` command and its systemd service, or updates them. The server starts only when it was already
-# running.
-install:
+# Installs the `aim` command and its service, or updates them. The server starts only when it was already running.
+install: install-bin install-service-$(OS)
+	@scripts/check-alias.sh
+
+install-bin:
 	zig build --release=safe
-	install -Dm755 zig-out/bin/aim "$(DESTDIR)$(PREFIX)/bin/aim"
+	mkdir -p "$(DESTDIR)$(PREFIX)/bin"
+	install -m 755 zig-out/bin/aim "$(DESTDIR)$(PREFIX)/bin/aim"
+
+install-service-Linux: install-bin
 	mkdir -p "$(DESTDIR)$(PREFIX)/share/systemd/user"
 	sed -e 's|@APP@|$(PREFIX)/bin/aim|' -e 's|@HOST@|$(HOST)|' -e 's|@PORT@|$(PORT)|' \
 		-e 's|@PATH@|$(subst %,%%,$(PATH))|' \
 		scripts/aim.service > "$(DESTDIR)$(PREFIX)/share/systemd/user/aim.service"
 	systemctl --user daemon-reload
 	if systemctl --user --quiet is-active aim; then "$(PREFIX)/bin/aim" restart; fi
-	@scripts/check-alias.sh
+
+install-service-Darwin: install-bin
+	mkdir -p "$(DESTDIR)$(HOME)/Library/Application Support/aim" "$(DESTDIR)$(HOME)/Library/Logs"
+	install -m 644 scripts/aim.plist "$(PLIST)"
+	plutil -insert ProgramArguments.0 -string "$(PREFIX)/bin/aim" "$(PLIST)"
+	plutil -insert ProgramArguments.3 -string "$(HOST)" "$(PLIST)"
+	plutil -insert ProgramArguments.5 -string "$(PORT)" "$(PLIST)"
+	plutil -replace EnvironmentVariables.PATH -string "$$PATH" "$(PLIST)"
+	plutil -replace EnvironmentVariables.LANG -string "$${LANG:-en_US.UTF-8}" "$(PLIST)"
+	plutil -replace StandardOutPath -string "$(HOME)/Library/Logs/aim.log" "$(PLIST)"
+	plutil -replace StandardErrorPath -string "$(HOME)/Library/Logs/aim.log" "$(PLIST)"
+	if "$(PREFIX)/bin/aim" status | grep -q '^Running'; then "$(PREFIX)/bin/aim" restart; fi
 
 skills:
-	install -Dm644 skills/aim/SKILL.md $(CLAUDE_DIR)/skills/aim/SKILL.md
+	mkdir -p "$(CLAUDE_DIR)/skills/aim"
+	install -m 644 skills/aim/SKILL.md "$(CLAUDE_DIR)/skills/aim/SKILL.md"

@@ -1,6 +1,7 @@
 //! Agents run in the user's normal tmux server with their normal config. All
 //! settings aim needs are applied at runtime, mostly to its own sessions.
 const std = @import("std");
+const service = @import("platform.zig").service;
 const util = @import("util.zig");
 const Ctx = util.Ctx;
 
@@ -17,23 +18,10 @@ pub fn run(ctx: Ctx, arena: std.mem.Allocator, args: []const []const u8) !Result
     return runAfter(ctx, arena, &.{}, args);
 }
 
-/// Like `run`, for commands that start the tmux server if there is none.
-///
-/// tmux ties each pane to the systemd unit that the server started in. If that is the service of `aim serve`, `aim stop`
-/// and `aim restart` also stop all agents, so the server gets a unit of its own.
+/// Like `run`, for commands that start the tmux server if there is none. The server must outlive `aim serve`, which may
+/// be what starts it.
 fn runStartingServer(ctx: Ctx, arena: std.mem.Allocator, args: []const []const u8) !Result {
-    if (!isService(ctx)) return run(ctx, arena, args);
-    return runAfter(ctx, arena, &.{
-        "systemd-run",             "--user",                                   "--scope", "--quiet", "--collect",
-        // Folders can contain a `$`.
-        "--expand-environment=no", "--description=tmux server with AI agents", "--",
-    }, args);
-}
-
-/// Whether systemd started this process. Its children inherit the variable, but have another process ID.
-fn isService(ctx: Ctx) bool {
-    const pid = std.fmt.parseInt(i64, ctx.env.get("SYSTEMD_EXEC_PID") orelse return false, 10) catch return false;
-    return pid == std.os.linux.getpid();
+    return runAfter(ctx, arena, service.detach(ctx), args);
 }
 
 fn runAfter(ctx: Ctx, arena: std.mem.Allocator, prefix: []const []const u8, args: []const []const u8) !Result {

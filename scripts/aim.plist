@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- `make install` fills in the empty values, and adds the program, host and port to its arguments. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>aim</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>serve</string>
+		<string>--host</string>
+		<string>--port</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<!-- To find `claude` and `tmux`, which are in folders that launchd does not search. -->
+		<key>PATH</key>
+		<string></string>
+		<!-- Without a UTF-8 locale tmux replaces all other characters than ASCII. launchd sets none. -->
+		<key>LANG</key>
+		<string></string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<!-- Not after a normal exit with an error, such as with a port that is in use. Another try does not help. -->
+	<key>KeepAlive</key>
+	<dict>
+		<key>Crashed</key>
+		<true/>
+	</dict>
+	<!-- Stopping the server must not stop programs that were started from here. -->
+	<key>AbandonProcessGroup</key>
+	<true/>
+	<!-- The default makes launchd slow down the server, and the agents that it starts. -->
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>StandardOutPath</key>
+	<string></string>
+	<key>StandardErrorPath</key>
+	<string></string>
+</dict>
+</plist>
