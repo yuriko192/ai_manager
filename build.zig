@@ -19,6 +19,12 @@ pub fn build(b: *std.Build) void {
     mod.linkSystemLibrary("crypto", .{});
     mod.linkSystemLibrary("qrencode", .{});
 
+    if (target.result.os.tag == .macos) {
+        mod.addCSourceFile(.{ .file = b.path("src/macos/camera.m"), .flags = &.{"-fobjc-arc"} });
+        for ([_][]const u8{ "Foundation", "AVFoundation", "CoreMedia", "CoreVideo", "Vision" }) |framework|
+            mod.linkFramework(framework, .{});
+    }
+
     const exe = b.addExecutable(.{ .name = "aim", .root_module = mod });
     b.installArtifact(exe);
 

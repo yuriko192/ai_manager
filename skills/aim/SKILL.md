@@ -1,6 +1,6 @@
 ---
 name: aim
-description: Register the task you are working on with the user's agent manager (aim), so they can find this session, see it grouped with similar work, and come back to it later. Use when you start a new task for the user, when the task changes to something different, or when its status is worth updating.
+description: Register the task you are working on with the user's agent manager (aim), so they can find this session, see it grouped with similar work, and come back to it later. Use when you start or continue a Jira issue (a key like ABC-123 or an atlassian.net/browse/ URL), when you start a new task for the user, when the task changes to something different, or when its status is worth updating.
 ---
 
 # Register your task with aim
@@ -30,6 +30,20 @@ aim register --title "Fix login timeout" --group "auth" --summary "Token expiry 
 
 Run it as a command of its own. Joined to other commands with `;` or `&&`, it needs the user's permission.
 
-Leave secrets, tokens and customer data out of all three fields.
+## Jira tickets
+
+When the task is a Jira issue, pass its key and leave out `--group`, because the ticket is the group:
+
+```
+aim register --ticket PROJ-123 --title "Fix login timeout" --summary "Reproducing the timeout first"
+```
+
+- Use the real key, and a title based on the summary of the issue. Do not put the key in the title.
+- If the user has `tprint`, this also prints a card for the ticket, once. Do not wait for it or check the printer.
+- At milestones (cause found, fix in place, PR opened) and when you finish, register again with the same `--ticket` and `--title`, and a new `--summary`.
+- Only when the user asks for the card again, run `tprint task --key PROJ-123 --summary "Fix login timeout" --agent Claude --force`.
+- Only reading, summarizing or commenting on an issue is not working on it.
+
+Leave secrets, tokens and customer data out of all fields.
 
 The session is detected automatically. If the command is missing or fails, carry on with the task and do not retry.

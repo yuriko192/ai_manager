@@ -94,6 +94,17 @@ pub fn runsCommand(ctx: Ctx, arena: std.mem.Allocator, pid: i64, start: i64) boo
     return false;
 }
 
+/// The path of a program on the PATH, or null.
+pub fn findProgram(ctx: Ctx, arena: std.mem.Allocator, name: []const u8) !?[]const u8 {
+    var dirs = std.mem.tokenizeScalar(u8, ctx.env.get("PATH") orelse "", ':');
+    while (dirs.next()) |dir| {
+        const path = try std.fs.path.join(arena, &.{ dir, name });
+        std.Io.Dir.cwd().access(ctx.io, path, .{ .execute = true }) catch continue;
+        return path;
+    }
+    return null;
+}
+
 pub const Output = enum { inherit, ignore };
 
 /// Runs the program and returns whether it succeeded.

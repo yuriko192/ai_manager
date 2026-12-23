@@ -4,6 +4,7 @@ const ansi = @import("ansi.zig");
 const db_mod = @import("db.zig");
 const folders = @import("folders.zig");
 const lifecycle = @import("lifecycle.zig");
+const camera = @import("platform.zig").camera;
 const settings = @import("settings.zig");
 const tmux = @import("tmux.zig");
 const util = @import("util.zig");
@@ -18,10 +19,17 @@ const Event = union(enum) {
     mouse: vaxis.Mouse,
     winsize: vaxis.Winsize,
     tick,
+    scanned: Scanned,
 };
 const Loop = vaxis.Loop(Event);
 
-const Action = enum { search, open, new, regroup, copy_id, stop, stop_idle, quit, confirm, cancel, folder_text, folder_up };
+const Scanned = struct {
+    /// Tells the result of a canceled scan from that of the current one.
+    number: usize,
+    text: anyerror![]const u8,
+};
+
+const Action = enum { search, open, new, regroup, copy_id, scan, stop, stop_idle, quit, confirm, cancel, folder_text, folder_up };
 
 /// What a mouse press on a part of the screen does.
 const Hit = struct {
@@ -44,7 +52,7 @@ const Row = union(enum) { group: usize, agent: usize };
 
 const Group = struct { name: []const u8, members: std.ArrayList(usize), live: usize, waiting: usize };
 
-const Dialog = enum { none, stop, remove, fork, regroup, new };
+const Dialog = enum { none, stop, remove, fork, regroup, new, scan, unknown };
 
 /// Why the screen was closed.
 const Next = union(enum) { quit, attach: []const u8 };
@@ -61,6 +69,8 @@ const accent: vaxis.Color = .{ .index = tmux.accent };
 const selected_style: vaxis.Style = .{ .fg = accent, .bold = true, .reverse = true };
 const dim: vaxis.Style = .{ .dim = true };
 const double_click_ms = 400;
+const scan_timeout_s = 30;
+const resume_command = "claude --resume ";
 /// Nerd Font icons. Ghostty has them built in; other terminals need such a font.
 const folder_icon = "\u{f07b} ";
 const open_folder_icon = "\u{f07c} ";
@@ -90,11 +100,19 @@ pub fn printList(ctx: Ctx, db: Db) !void {
         try ctx.print("{s}\t{s}\t{s}\t{s}\t{s}\n", .{ a.id, a.status.label(), a.group, a.displayTitle(), a.cwd });
 }
 
-pub fn run(ctx: Ctx, db: Db, pick: ?Pick) !void {
+pub const Options = struct {
+    pick: ?Pick = null,
+    /// Start by scanning a QR code.
+    scan: bool = false,
+};
+
+pub fn run(ctx: Ctx, db: Db, options: Options) !void {
+    const pick = options.pick;
     var app: App = .{
         .ctx = ctx,
         .db = db,
         .pick = pick,
+        .scan_first = options.scan,
         .data = .init(ctx.gpa),
         .frame = .init(ctx.gpa),
         .preview = .init(ctx.gpa),
@@ -181,6 +199,15 @@ const App = struct {
     last_folder_click: ?usize = null,
     next: ?Next = null,
 
+    /// Only set while the screen is open.
+    loop: ?*Loop = null,
+    scan_first: bool,
+    scan: ?std.Io.Future(void) = null,
+    scan_number: usize = 0,
+    scan_buf: [1024]u8 = undefined,
+    /// The session of a scanned code that aim does not know.
+    unknown: [36]u8 = undefined,
+
     fn deinit(app: *App) void {
         const gpa = app.ctx.gpa;
         app.data.deinit();
@@ -228,11 +255,18 @@ const App = struct {
 
         var ticker = try ctx.io.concurrent(tick, .{ ctx.io, &loop });
         defer ticker.cancel(ctx.io);
+        app.loop = &loop;
+        defer app.loop = null;
+        defer app.stopScan();
 
         app.next = null;
         try app.reload();
         // An agent that was just started or resumed can be anywhere in the list.
         try app.select(app.selected);
+        if (app.scan_first) {
+            app.scan_first = false;
+            try app.act(.scan);
+        }
         while (true) {
             var event = try loop.nextEvent();
             var redraw = false;
@@ -245,6 +279,10 @@ const App = struct {
                     },
                     .tick => {
                         try app.reload();
+                        redraw = true;
+                    },
+                    .scanned => |s| {
+                        if (s.number == app.scan_number and app.dialog == .scan) try app.onScanned(s.text);
                         redraw = true;
                     },
                     .key_press => |key| {
@@ -418,6 +456,7 @@ const App = struct {
         if (key.isModifier()) return;
         if (app.dialog != .none) {
             if (key.matches(Key.escape, .{}) or key.matches('c', .{ .ctrl = true })) return app.act(.cancel);
+            if (app.dialog == .scan) return;
             if (key.matches(Key.enter, .{})) return app.act(.confirm);
             if (app.dialog == .new) {
                 app.message.clearRetainingCapacity();
@@ -479,6 +518,7 @@ const App = struct {
         if (key.matches('n', .{})) return app.act(.new);
         if (key.matches('r', .{})) return app.act(.regroup);
         if (key.matches('y', .{})) return app.act(.copy_id);
+        if (key.matches('c', .{})) return app.act(.scan);
         if (key.matches('x', .{})) return app.act(.stop);
         if (key.matches('q', .{})) return app.act(.quit);
     }
@@ -684,7 +724,16 @@ const App = struct {
                 app.search_open = true;
                 app.searching = true;
             },
-            .cancel => app.dialog = .none,
+            .cancel => {
+                app.stopScan();
+                app.dialog = .none;
+            },
+            .scan => {
+                app.stopScan();
+                app.scan_number += 1;
+                app.scan = try app.ctx.io.concurrent(scanQr, .{ app, app.loop.?, app.scan_number });
+                app.dialog = .scan;
+            },
             .open => {
                 const a = app.current() orelse return app.toggleGroup();
                 if (try a.target(app.data.allocator())) |target| return app.enter(target, a.tmux);
@@ -730,7 +779,11 @@ const App = struct {
             .confirm => {
                 app.dialog = .none;
                 switch (dialog) {
-                    .none => {},
+                    .none, .scan => {},
+                    .unknown => {
+                        const command = resume_command ++ app.unknown;
+                        if (try app.copy(command)) app.say("Copied: {s}", .{command});
+                    },
                     .fork => try app.start(.{ .forked = app.current() orelse return }),
                     .remove => {
                         try app.db.remove((app.current() orelse return).id);
@@ -782,15 +835,80 @@ const App = struct {
 
     fn copyId(app: *App) !void {
         const a = app.current() orelse return app.say("Select an agent first.", .{});
+        if (try app.copy(a.id)) app.say("Copied the agent ID: {s}", .{a.id});
+    }
+
+    /// Returns false, with a message, if that did not work.
+    fn copy(app: *App, s: []const u8) !bool {
         if (app.ctx.env.get("TMUX") != null) {
             // By default, tmux ignores programs that set the clipboard themselves.
-            const r = try tmux.run(app.ctx, app.data.allocator(), &.{ "set-buffer", "-w", "--", a.id });
-            if (!r.ok) return app.say("tmux: {s}", .{r.err});
+            const r = try tmux.run(app.ctx, app.data.allocator(), &.{ "set-buffer", "-w", "--", s });
+            if (!r.ok) {
+                app.say("tmux: {s}", .{r.err});
+                return false;
+            }
         } else {
             app.copied.clearRetainingCapacity();
-            try app.copied.appendSlice(app.ctx.gpa, a.id);
+            try app.copied.appendSlice(app.ctx.gpa, s);
         }
-        app.say("Copied the agent ID: {s}", .{a.id});
+        return true;
+    }
+
+    // ---- scanning ----
+
+    fn scanQr(app: *App, loop: *Loop, number: usize) void {
+        const text_or_error: anyerror![]const u8 = camera.scanQr(app.ctx.io, &app.scan_buf, scan_timeout_s);
+        loop.postEvent(.{ .scanned = .{ .number = number, .text = text_or_error } }) catch {};
+    }
+
+    /// Turns the camera off. Waits until it is.
+    fn stopScan(app: *App) void {
+        if (app.scan) |*scan| scan.cancel(app.ctx.io);
+        app.scan = null;
+    }
+
+    fn onScanned(app: *App, result: anyerror![]const u8) !void {
+        app.stopScan();
+        app.dialog = .none;
+        const scanned = result catch |err| return switch (err) {
+            error.NoQrCode => app.say("No QR code seen in {d} seconds.", .{scan_timeout_s}),
+            error.CameraDenied => app.say("No access to the camera. Allow it for your terminal in System Settings > Privacy & Security > Camera.", .{}),
+            error.NoCamera => app.say("No camera found.", .{}),
+            error.Unsupported => app.say("aim can only scan on macOS.", .{}),
+            error.QrTooLong => app.say("This QR code is not of an agent.", .{}),
+            else => app.say("Scanning failed: {t}", .{err}),
+        };
+        const id = sessionId(scanned) orelse return app.say("This QR code is not of an agent.", .{});
+        const a = try app.db.get(app.data.allocator(), &id) orelse {
+            app.unknown = id;
+            app.dialog = .unknown;
+            return;
+        };
+
+        // It may be hidden by the search, the list or a folded group.
+        app.search.clearRetainingCapacity();
+        app.search_open = false;
+        app.searching = false;
+        app.list = .all;
+        if (app.collapsed.fetchRemove(groupName(a))) |kv| app.ctx.gpa.free(kv.key);
+        app.selected_key.clearRetainingCapacity();
+        try app.selected_key.appendSlice(app.ctx.gpa, &id);
+        try app.reload();
+        try app.select(app.selected);
+        try app.act(.open);
+    }
+
+    /// The session ID in the code of a card, `claude --resume <id>`. Anything can be in a QR code, so only an ID passes.
+    fn sessionId(code: []const u8) ?[36]u8 {
+        var s = std.mem.trim(u8, code, " \t\r\n");
+        if (std.mem.startsWith(u8, s, resume_command)) s = std.mem.trim(u8, s[resume_command.len..], " ");
+        if (s.len != 36) return null;
+        for (s, 0..) |c, i| switch (i) {
+            8, 13, 18, 23 => if (c != '-') return null,
+            else => if (!std.ascii.isHex(c)) return null,
+        };
+        var id: [36]u8 = undefined;
+        return std.ascii.lowerString(&id, s)[0..36].*;
     }
 
     fn interrupts(app: *App, a: Agent) !bool {
@@ -1099,6 +1217,7 @@ const App = struct {
         x = try app.button(win, x, 0, "Regroup (r)", .regroup, false);
         x = try app.button(win, x, 0, if (ended) "Remove (x)" else "Stop (x)", .stop, false);
         x = try app.button(win, x, 0, "Search (s)", .search, false);
+        x = try app.button(win, x, 0, "Scan (c)", .scan, false);
         x = try app.button(win, x, 0, "Quit (q)", .quit, false);
         // Last, so that a narrow window cuts off this one and not the others.
         if (app.current() != null) _ = try app.button(win, x, 0, "Copy ID (y)", .copy_id, false);
@@ -1114,6 +1233,8 @@ const App = struct {
             .remove => .{ "Remove this agent from the list? The conversation itself is not deleted.", "Remove" },
             .fork => .{ "This agent is still running in another terminal, which cannot be moved into tmux. Continue in a copy of the conversation? The original keeps running.", "Open a copy" },
             .regroup => .{ if (app.current() != null) "Move this agent to group:" else "Rename this group to:", "Save" },
+            .scan => .{ "Hold the QR code of a printed card up to the camera.", "" },
+            .unknown => .{ try std.fmt.allocPrint(app.frame.allocator(), "aim does not know the agent {s}. Copy the command that resumes it? Run it in the folder where the agent worked.", .{app.unknown}), "Copy command" },
         };
         const w: u16 = @min(60, win.width - 4);
         const h: u16 = 9;
@@ -1124,7 +1245,7 @@ const App = struct {
         _ = inner.print(&.{.{ .text = question }}, .{ .wrap = .word });
         win.hideCursor();
         if (app.dialog == .regroup) app.name.draw(inner.child(.{ .y_off = 2, .height = 1 }));
-        const x = try app.button(inner, 0, 5, yes, .confirm, true);
+        const x = if (yes.len > 0) try app.button(inner, 0, 5, yes, .confirm, true) else 0;
         _ = try app.button(inner, x, 5, "Cancel", .cancel, false);
     }
 

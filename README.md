@@ -25,6 +25,7 @@ Agents register what they are working on. `aim` groups similar tasks, lets you s
 - On Linux: systemd, to run the web server in the background. On macOS, launchd does this
 - SQLite 3, OpenSSL 3 or newer and libqrencode, including their development files
 - [Claude Code](https://claude.com/claude-code), the only agent supported so far
+- Optional: `tprint`, to print a card for each Jira ticket, see below
 - Optional: a Nerd Font for the folder icons. Ghostty has them built in.
 
 ## Install
@@ -55,6 +56,7 @@ Run `aim`.
 | `n` | Start a new agent in a folder you choose |
 | `r` | Move the agent to another group, or rename the group |
 | `y` | Copy the agent's ID, for example for `claude --resume <id>`. The terminal must allow programs to set the clipboard (OSC 52) |
+| `c` | Scan the QR code of a printed card with the camera, and open its agent. Only on macOS |
 | `x` | Stop the agent, or remove an inactive one from the list. An idle agent with nothing running in the background stops without a question |
 | `Ctrl+x` | Stop all idle agents with nothing running in the background, without a question. Includes agents hidden by the search or a folded group |
 | `q` | Quit. Agents keep running |
@@ -96,10 +98,27 @@ What opening does depends on the agent:
 
 Open the agent to show it in tmux again, with `claude attach`. Until then it has no preview, and other devices cannot control it. Closing that view, for example with `Ctrl+z`, does not stop the agent. **Stop** does.
 
+### Jira tickets and printed cards
+
+An agent that works on a Jira ticket can register with its key:
+
+```sh
+aim register --ticket PROJ-123 --title "Fix login timeout"
+```
+
+The ticket becomes the group, so all agents on one ticket are together. A group that you chose by hand stays.
+
+If `tprint` is on your `PATH`, `aim` asks agents to do this, and has `tprint` print a card for each new ticket. The card has a QR code of the agent. Without `tprint`, `aim` does not mention tickets to agents, but `--ticket` still groups them.
+
+To open the agent of a card, run `aim scan`, or press `c` in `aim`, and hold the card up to the camera. The first time, macOS asks whether your terminal may use the camera. Inside tmux, that is the terminal where the tmux server started.
+
+If `aim` does not know the agent, it offers to copy the command that resumes it.
+
 ## Commands
 
 ```
 aim                    Open the TUI
+aim scan               Scan the QR code of a printed card and open its agent (macOS)
 aim list               Print all agents
 aim groups             Print existing groups
 aim claude [...]       Start Claude Code in tmux. Takes the options of Claude Code
@@ -114,7 +133,7 @@ aim pair [--host <name or IP address>] [--port <number>]
                        Show a QR code that lets an app on another device control the agents
 aim devices            Print the paired devices
 aim unpair <number>    Lock out a device
-aim register --title <text> [--group <name>] [--summary <text>] [--session <id>]
+aim register --title <text> [--ticket <key>] [--group <name>] [--summary <text>] [--session <id>]
 aim hooks install      Add the hooks to Claude Code
 aim hooks uninstall    Remove them
 ```

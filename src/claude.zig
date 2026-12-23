@@ -8,13 +8,7 @@ const Ctx = util.Ctx;
 
 /// The program on the PATH, or null.
 pub fn find(ctx: Ctx, arena: std.mem.Allocator) !?[]const u8 {
-    var dirs = std.mem.tokenizeScalar(u8, ctx.env.get("PATH") orelse "", ':');
-    while (dirs.next()) |dir| {
-        const path = try std.fs.path.join(arena, &.{ dir, "claude" });
-        std.Io.Dir.cwd().access(ctx.io, path, .{ .execute = true }) catch continue;
-        return path;
-    }
-    return null;
+    return util.findProgram(ctx, arena, "claude");
 }
 
 /// `args` are those of Claude Code.

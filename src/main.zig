@@ -15,6 +15,7 @@ const help =
     \\aim: find, open and start AI agents.
     \\
     \\  aim                    Open the TUI
+    \\  aim scan               Open the agent of a printed card: scan its QR code with the camera (macOS)
     \\  aim list               Print all agents
     \\  aim groups             Print existing groups
     \\
@@ -33,8 +34,9 @@ const help =
     \\  aim devices            Print the paired devices
     \\  aim unpair <number>    Lock out a device. The number comes from aim devices
     \\
-    \\  aim register --title <text> [--group <name>] [--summary <text>] [--session <id>]
-    \\                         Used by agents to say what they are working on
+    \\  aim register --title <text> [--ticket <key>] [--group <name>] [--summary <text>] [--session <id>]
+    \\                         Used by agents to say what they are working on. A Jira ticket becomes the
+    \\                         group, and tprint prints its card if it is installed
     \\  aim hooks install      Add hooks to Claude Code's settings (shows the changes first)
     \\  aim hooks uninstall    Remove them
     \\  aim hook <event>       Used by the hooks
@@ -59,9 +61,11 @@ pub fn main(init: std.process.Init) !void {
     const sub: []const u8 = if (args.len > 2) args[2] else "";
 
     if (cmd.len == 0) {
-        try ui.run(ctx, db, null);
+        try ui.run(ctx, db, .{});
+    } else if (std.mem.eql(u8, cmd, "scan")) {
+        try ui.run(ctx, db, .{ .scan = true });
     } else if (std.mem.eql(u8, cmd, "pick") and args.len == 4) {
-        try ui.run(ctx, db, .{ .client = args[2], .session = args[3] });
+        try ui.run(ctx, db, .{ .pick = .{ .client = args[2], .session = args[3] } });
     } else if (std.mem.eql(u8, cmd, "register")) {
         try agent.register(ctx, db, args[2..]);
     } else if (std.mem.eql(u8, cmd, "groups")) {

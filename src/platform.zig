@@ -14,3 +14,10 @@ pub const service = switch (builtin.os.tag) {
     .macos => @import("macos/service.zig"),
     else => @compileError("aim only supports Linux and macOS"),
 };
+
+/// Reads QR codes with the camera.
+pub const camera = switch (builtin.os.tag) {
+    .linux => @import("linux/camera.zig"),
+    .macos => @import("macos/camera.zig"),
+    else => @compileError("aim only supports Linux and macOS"),
+};
