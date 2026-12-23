@@ -34,10 +34,10 @@ const Hit = struct {
 
 /// The lists of agents, in the order in which `[` and `]` go through them.
 const List = enum {
+    all,
     active,
     /// Those that have ended.
     inactive,
-    all,
 };
 
 const Row = union(enum) { group: usize, agent: usize };
@@ -444,14 +444,14 @@ const App = struct {
         if (key.matches(Key.enter, .{})) return app.act(.open);
         if (key.matches('s', .{}) or key.matches('/', .{})) return app.act(.search);
         if (key.matches('[', .{})) return app.showList(switch (app.list) {
+            .all => .inactive,
             .active => .all,
             .inactive => .active,
-            .all => .inactive,
         });
         if (key.matches(']', .{})) return app.showList(switch (app.list) {
+            .all => .active,
             .active => .inactive,
             .inactive => .all,
-            .all => .active,
         });
         if (key.matches('n', .{})) return app.act(.new);
         if (key.matches('r', .{})) return app.act(.regroup);
