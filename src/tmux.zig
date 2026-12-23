@@ -100,18 +100,28 @@ pub fn create(
 /// Empty if the agent's title starts with a normal word.
 const status_symbol = "#{?#{m/r:^[^[:alnum:] ][^[:alnum:] ]? ,#{pane_title}},#{s/ .*//:pane_title} ,}";
 
+/// Alternates each second. Claude Code shows the same symbols while it works, but
+/// not in tmux, where it leaves its title at `✳`. tmux replaces `%s` with the time.
+const working_symbol = "#{?#{e|m:%s,2},◑,◐} ";
+
 /// Shows `title` as the terminal's title while one of aim's sessions is open,
-/// after the agent's live status symbol.
-pub fn setTitle(ctx: Ctx, arena: std.mem.Allocator, session: []const u8, title: []const u8) !void {
+/// after an animation if the agent is working, or else the agent's own status symbol.
+pub fn setTitle(ctx: Ctx, arena: std.mem.Allocator, session: []const u8, title: []const u8, working: bool) !void {
     const target = try std.fmt.allocPrint(arena, "={s}:", .{session});
     // The title goes through an option of its own, so that tmux does not expand
     // `#` in it. tmux reads a trailing `;` as the end of the command.
     const value = std.mem.trimEnd(u8, title, "; ");
+    const format = if (working) working_symbol ++ "#{@aim_title}" else status_symbol ++ "#{@aim_title}";
     _ = try run(ctx, arena, &.{
-        "set-option", "-t", target, "@aim_title",        value,                            ";",
-        "set-option", "-t", target, "set-titles-string", status_symbol ++ "#{@aim_title}", ";",
+        "set-option", "-t", target, "@aim_title",        value,  ";",
+        "set-option", "-t", target, "set-titles-string", format, ";",
         "set-option", "-t", target, "set-titles",        "on",
     });
+    // tmux updates the title together with the status line.
+    _ = try run(ctx, arena, if (working)
+        &.{ "set-option", "-t", target, "status-interval", "1" }
+    else
+        &.{ "set-option", "-u", "-t", target, "status-interval" });
 }
 
 /// Fills the `aim` key table. Sessions that use it skip the user's global

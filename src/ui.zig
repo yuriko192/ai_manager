@@ -761,8 +761,10 @@ const App = struct {
         const arena = app.data.allocator();
         const inside = ctx.env.get("TMUX") != null;
         if (session.len > 0) {
-            const title = if (try app.db.get(arena, app.selected_key.items)) |a| a.displayTitle() else "New agent";
-            try tmux.setTitle(ctx, arena, session, title);
+            if (try app.db.get(arena, app.selected_key.items)) |a|
+                try tmux.setTitle(ctx, arena, session, a.displayTitle(), a.status == .working)
+            else
+                try tmux.setTitle(ctx, arena, session, "New agent", false);
             // Tells the Back button where to go.
             const name = try std.fmt.allocPrint(arena, "={s}:", .{session});
             if (inside) {
