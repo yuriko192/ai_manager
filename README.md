@@ -108,10 +108,11 @@ To run the server in the terminal instead, use `aim serve`, or `make serve` to r
 `GET http://<your-LAN-IP>:6969/api/agents` returns the agents, newest first:
 
 ```json
-{"agents":[{"id":"…","title":"Fix login timeout","group":"login","summary":"Token expiry check is wrong","status":"working","folder":"~/shop","created":1798020000,"updated":1798020600}]}
+{"agents":[{"id":"…","title":"Fix login timeout","group":"login","summary":"Token expiry check is wrong","status":"working","program":"Claude Code","resume_command":"claude --resume …","folder":"~/shop","created":1798020000,"updated":1798020600}]}
 ```
 
 - `status` is `starting`, `working`, `needs_input`, `idle` or `ended`.
+- `id` is the session ID of Claude Code. `resume_command` continues the session, and only works in its `folder`.
 - `created` and `updated` are in seconds since 1970.
 - `title` is empty for an agent that did not register, because its title is the start of its prompt. Prompts are never sent.
 

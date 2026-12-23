@@ -20,6 +20,10 @@ const PublicAgent = struct {
     group: []const u8,
     summary: []const u8,
     status: Status,
+    /// The only one that aim supports so far.
+    program: []const u8 = "Claude Code",
+    /// Continues the session. Only works in its folder.
+    resume_command: []const u8,
     folder: []const u8,
     /// In seconds since 1970.
     created: i64,
@@ -159,6 +163,7 @@ fn agentsJson(ctx: Ctx, arena: std.mem.Allocator) ![]const u8 {
             .group = a.group,
             .summary = a.summary,
             .status = a.status,
+            .resume_command = try std.fmt.allocPrint(arena, "claude --resume {s}", .{a.id}),
             .folder = try shortFolder(arena, a.cwd, home),
             .created = a.created,
             .updated = a.updated,
