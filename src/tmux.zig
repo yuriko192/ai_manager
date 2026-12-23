@@ -79,15 +79,20 @@ pub fn create(ctx: Ctx, arena: std.mem.Allocator, name: []const u8, cwd: []const
     return r;
 }
 
-/// Shows `title` as the terminal's title while one of aim's sessions is open.
+/// The status symbol that an agent puts before its own title, such as `✳ `.
+/// Empty if the agent's title starts with a normal word.
+const status_symbol = "#{?#{m/r:^[^[:alnum:] ][^[:alnum:] ]? ,#{pane_title}},#{s/ .*//:pane_title} ,}";
+
+/// Shows `title` as the terminal's title while one of aim's sessions is open,
+/// after the agent's live status symbol.
 pub fn setTitle(ctx: Ctx, arena: std.mem.Allocator, session: []const u8, title: []const u8) !void {
     const target = try std.fmt.allocPrint(arena, "={s}:", .{session});
     // The title goes through an option of its own, so that tmux does not expand
     // `#` in it. tmux reads a trailing `;` as the end of the command.
     const value = std.mem.trimEnd(u8, title, "; ");
     _ = try run(ctx, arena, &.{
-        "set-option", "-t", target, "@aim_title",        value,           ";",
-        "set-option", "-t", target, "set-titles-string", "#{@aim_title}", ";",
+        "set-option", "-t", target, "@aim_title",        value,                            ";",
+        "set-option", "-t", target, "set-titles-string", status_symbol ++ "#{@aim_title}", ";",
         "set-option", "-t", target, "set-titles",        "on",
     });
 }
