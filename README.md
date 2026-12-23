@@ -74,10 +74,35 @@ What opening does depends on the agent:
 aim                    Open the TUI
 aim list               Print all agents
 aim groups             Print existing groups
+aim serve [--host <IP address>] [--port <number>]
 aim register --title <text> [--group <name>] [--summary <text>] [--session <id>]
 aim hooks install      Add the hooks to Claude Code
 aim hooks uninstall    Remove them
 ```
+
+## Show the agents on other devices
+
+`aim serve` starts a read-only web server, for example for a dashboard on a tablet. It is off until you start it. To run it in the background:
+
+```sh
+make install service              # also updates it
+systemctl --user start aim        # starts it now
+systemctl --user enable aim       # optional: starts it when you log in
+```
+
+If the computer has a firewall, allow TCP port 6969, for example with `sudo ufw allow 6969/tcp`.
+
+`GET http://<your-LAN-IP>:6969/api/agents` returns the agents, newest first:
+
+```json
+{"agents":[{"id":"…","title":"Fix login timeout","group":"login","summary":"Token expiry check is wrong","status":"working","folder":"~/shop","created":1798020000,"updated":1798020600}]}
+```
+
+- `status` is `starting`, `working`, `needs_input`, `idle` or `ended`.
+- `created` and `updated` are in seconds since 1970.
+- `title` is empty for an agent that did not register, because its title is the start of its prompt. Prompts are never sent.
+
+The server has no password and does not encrypt, so everyone on your network can read this list. Use `aim serve --host 127.0.0.1` to keep it on this computer, or stop the service on networks you do not trust.
 
 ## How it works
 
@@ -88,12 +113,14 @@ aim hooks uninstall    Remove them
 
 ## Your data
 
-Titles, summaries, folders and the first prompt of each session are stored unencrypted in `~/.local/share/aim/aim.db`, in a folder that only you can read. `aim` sends nothing over the network. Set `AIM_DATA_DIR` to use another folder.
+Titles, summaries, folders and the first prompt of each session are stored unencrypted in `~/.local/share/aim/aim.db`, in a folder that only you can read. `aim` sends nothing over the network, unless you start `aim serve`. Set `AIM_DATA_DIR` to use another folder.
 
 ## Uninstall
 
 ```sh
 aim hooks uninstall
+systemctl --user disable --now aim    # if you installed the service
+rm -f ~/.local/share/systemd/user/aim.service
 rm ~/.local/bin/aim
 rm -r ~/.claude/skills/aim ~/.local/share/aim
 ```

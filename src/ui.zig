@@ -48,7 +48,7 @@ const folder_icon = "\u{f07b} ";
 const open_folder_icon = "\u{f07c} ";
 
 /// Loads all agents and corrects the status of those whose process is gone.
-fn load(ctx: Ctx, db: Db, arena: std.mem.Allocator) ![]Agent {
+pub fn load(ctx: Ctx, db: Db, arena: std.mem.Allocator) ![]Agent {
     const agents = try db.list(arena);
     const panes = tmux.panes(ctx, arena);
     for (agents) |*a| {

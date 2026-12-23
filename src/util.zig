@@ -37,6 +37,10 @@ pub fn dataDir(arena: std.mem.Allocator, env: *std.process.Environ.Map) ![]const
     return std.fs.path.join(arena, &.{ env.get("HOME") orelse return error.NoHome, ".local/share/aim" });
 }
 
+pub fn dbPath(arena: std.mem.Allocator, data_dir: []const u8) ![:0]const u8 {
+    return std.fmt.allocPrintSentinel(arena, "{s}/aim.db", .{data_dir}, 0);
+}
+
 /// One line of printable text, cut to `max` bytes at a character boundary.
 pub fn clean(arena: std.mem.Allocator, s: []const u8, max: usize) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;

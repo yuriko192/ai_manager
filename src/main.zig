@@ -1,5 +1,6 @@
 const std = @import("std");
 const agent = @import("agent.zig");
+const serve = @import("serve.zig");
 const settings = @import("settings.zig");
 const util = @import("util.zig");
 const ui = @import("ui.zig");
@@ -13,6 +14,8 @@ const help =
     \\  aim                    Open the TUI
     \\  aim list               Print all agents
     \\  aim groups             Print existing groups
+    \\  aim serve [--host <IP address>] [--port <number>]
+    \\                         Let other devices on the network read the agents
     \\  aim register --title <text> [--group <name>] [--summary <text>] [--session <id>]
     \\                         Used by agents to say what they are working on
     \\  aim hooks install      Add hooks to Claude Code's settings (shows the changes first)
@@ -44,6 +47,8 @@ pub fn main(init: std.process.Init) !void {
         try agent.printGroups(ctx, db);
     } else if (std.mem.eql(u8, cmd, "list")) {
         try ui.printList(ctx, db);
+    } else if (std.mem.eql(u8, cmd, "serve")) {
+        try serve.run(ctx, args[2..]);
     } else if (std.mem.eql(u8, cmd, "hooks") and std.mem.eql(u8, sub, "install")) {
         try settings.change(ctx, true, args.len > 3 and std.mem.eql(u8, args[3], "--yes"));
     } else if (std.mem.eql(u8, cmd, "hooks") and std.mem.eql(u8, sub, "uninstall")) {
@@ -72,6 +77,5 @@ fn open(init: std.process.Init) !struct { util.Ctx, Db } {
     };
     // Prompts are stored here, so keep it private to the user.
     _ = try std.Io.Dir.cwd().createDirPathStatus(init.io, ctx.data_dir, .fromMode(0o700));
-    const path = try std.fmt.allocPrintSentinel(arena, "{s}/aim.db", .{ctx.data_dir}, 0);
-    return .{ ctx, try Db.open(path) };
+    return .{ ctx, try Db.open(try util.dbPath(arena, ctx.data_dir)) };
 }

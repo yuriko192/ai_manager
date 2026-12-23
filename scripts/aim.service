@@ -1,0 +1,15 @@
+# `make service` fills in @APP@.
+[Unit]
+Description=aim web server, which shows AI agents to other devices
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+ExecStart="@APP@" serve
+Restart=on-failure
+RestartSec=2
+# aim exits with this when an option is wrong. Another try does not help.
+RestartPreventExitStatus=2
+
+[Install]
+WantedBy=default.target
