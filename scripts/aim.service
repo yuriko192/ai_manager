@@ -1,15 +1,12 @@
-# `make service` fills in @APP@.
+# `make install` fills in the @...@ values. Without an [Install] section it cannot be set to start at login.
 [Unit]
 Description=aim web server, which shows AI agents to other devices
 StartLimitIntervalSec=60
 StartLimitBurst=3
 
 [Service]
-ExecStart="@APP@" serve
+ExecStart="@APP@" serve --host @HOST@ --port @PORT@
 Restart=on-failure
 RestartSec=2
-# aim exits with this when an option is wrong. Another try does not help.
-RestartPreventExitStatus=2
-
-[Install]
-WantedBy=default.target
+# aim exits with these when it cannot start, such as with a port that is in use. Another try does not help.
+RestartPreventExitStatus=1 2

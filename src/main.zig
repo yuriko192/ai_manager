@@ -1,5 +1,6 @@
 const std = @import("std");
 const agent = @import("agent.zig");
+const daemon = @import("daemon.zig");
 const serve = @import("serve.zig");
 const settings = @import("settings.zig");
 const util = @import("util.zig");
@@ -14,8 +15,15 @@ const help =
     \\  aim                    Open the TUI
     \\  aim list               Print all agents
     \\  aim groups             Print existing groups
+    \\
+    \\  aim start              Let other devices read the agents: start the web server in the background
+    \\  aim stop               Stop it
+    \\  aim restart            Stop it and start it again
+    \\  aim status             Show whether it is running
+    \\  aim logs               Show its last messages. Add -f to follow them
     \\  aim serve [--host <IP address>] [--port <number>]
-    \\                         Let other devices on the network read the agents
+    \\                         Start the web server in this terminal
+    \\
     \\  aim register --title <text> [--group <name>] [--summary <text>] [--session <id>]
     \\                         Used by agents to say what they are working on
     \\  aim hooks install      Add hooks to Claude Code's settings (shows the changes first)
@@ -49,6 +57,8 @@ pub fn main(init: std.process.Init) !void {
         try ui.printList(ctx, db);
     } else if (std.mem.eql(u8, cmd, "serve")) {
         try serve.run(ctx, args[2..]);
+    } else if (std.meta.stringToEnum(daemon.Command, cmd)) |command| {
+        try daemon.run(ctx, command, args[2..]);
     } else if (std.mem.eql(u8, cmd, "hooks") and std.mem.eql(u8, sub, "install")) {
         try settings.change(ctx, true, args.len > 3 and std.mem.eql(u8, args[3], "--yes"));
     } else if (std.mem.eql(u8, cmd, "hooks") and std.mem.eql(u8, sub, "uninstall")) {

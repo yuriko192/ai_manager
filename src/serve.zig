@@ -5,9 +5,10 @@ const util = @import("util.zig");
 const Ctx = util.Ctx;
 const Db = @import("db.zig").Db;
 const Status = @import("db.zig").Status;
+const IpAddress = std.Io.net.IpAddress;
 
-const default_host = "0.0.0.0";
-const default_port = 6969;
+pub const default_host = "0.0.0.0";
+pub const default_port = "6969";
 /// For one connection, so that a client that never finishes cannot hold a thread.
 const time_limit: std.Io.Duration = .fromSeconds(5);
 
@@ -27,22 +28,23 @@ const PublicAgent = struct {
 
 pub fn run(ctx: Ctx, args: []const [:0]const u8) !void {
     var host: []const u8 = default_host;
-    var port: u16 = default_port;
+    var port: []const u8 = default_port;
     var i: usize = 0;
     while (i < args.len) : (i += 2) {
         if (i + 1 >= args.len) return usage(ctx, "missing value for the last option");
         if (std.mem.eql(u8, args[i], "--host")) {
             host = args[i + 1];
         } else if (std.mem.eql(u8, args[i], "--port")) {
-            port = std.fmt.parseInt(u16, args[i + 1], 10) catch return usage(ctx, "the port must be a number up to 65535");
+            port = args[i + 1];
         } else return usage(ctx, "unknown option");
     }
-    const address = std.Io.net.IpAddress.parse(host, port) catch return usage(ctx, "the host must be an IP address");
+    const address = parseAddress(host, port) catch |err| return usage(ctx, switch (err) {
+        error.InvalidHost => "the host must be an IP address",
+        error.InvalidPort => "the port must be a number up to 65535",
+    });
+    if (isTaken(ctx, address)) return cannotListen(ctx, address, error.AddressInUse);
     // Without this, the port stays blocked for a minute after a restart.
-    var server = address.listen(ctx.io, .{ .reuse_address = true }) catch |err| {
-        try ctx.print("aim serve: cannot listen on {f}: {s}\n", .{ address, @errorName(err) });
-        std.process.exit(1);
-    };
+    var server = address.listen(ctx.io, .{ .reuse_address = true }) catch |err| return cannotListen(ctx, address, err);
     defer server.deinit(ctx.io);
     try ctx.print("Serving the agents on http://{f}/api/agents\n", .{address});
 
@@ -59,6 +61,36 @@ pub fn run(ctx: Ctx, args: []const [:0]const u8) !void {
         };
         connections.concurrent(ctx.io, handle, .{ ctx, stream }) catch stream.close(ctx.io);
     }
+}
+
+pub fn parseAddress(host: []const u8, port: []const u8) error{ InvalidHost, InvalidPort }!IpAddress {
+    const number = std.fmt.parseInt(u16, port, 10) catch return error.InvalidPort;
+    return IpAddress.parse(host, number) catch error.InvalidHost;
+}
+
+/// `reuse_address` also lets two servers share a port without an error, so look for another one first.
+fn isTaken(ctx: Ctx, address: IpAddress) bool {
+    var alone = address.listen(ctx.io, .{}) catch |err| {
+        // Old connections of a stopped server block the port too, but then nothing answers.
+        return err == error.AddressInUse and isAnswering(ctx, address);
+    };
+    alone.deinit(ctx.io);
+    return false;
+}
+
+pub fn isAnswering(ctx: Ctx, address: IpAddress) bool {
+    const stream = address.connect(ctx.io, .{ .mode = .stream }) catch return false;
+    stream.close(ctx.io);
+    return true;
+}
+
+fn cannotListen(ctx: Ctx, address: IpAddress, err: anyerror) !void {
+    if (err == error.AddressInUse) {
+        try ctx.print("aim serve: {f} is already in use. Run `aim status` to see whether the server runs in the background.\n", .{address});
+    } else {
+        try ctx.print("aim serve: cannot listen on {f}: {s}\n", .{ address, @errorName(err) });
+    }
+    std.process.exit(1);
 }
 
 fn usage(ctx: Ctx, msg: []const u8) !void {

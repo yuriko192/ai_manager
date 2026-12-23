@@ -25,6 +25,7 @@ Agents register what they are working on. `aim` groups similar tasks, lets you s
 - Linux
 - Zig 0.17.1
 - tmux (tested with 3.8a)
+- systemd, to run the web server in the background
 - SQLite 3, including its development files
 - [Claude Code](https://claude.com/claude-code), the only agent supported so far
 - Optional: a Nerd Font for the folder icons. Ghostty has them built in.
@@ -32,7 +33,7 @@ Agents register what they are working on. `aim` groups similar tasks, lets you s
 ## Install
 
 ```sh
-make install         # builds and copies aim to ~/.local/bin
+make install         # builds aim, copies it to ~/.local/bin and installs its service
 make skills          # installs the skill that teaches agents to register
 aim hooks install    # lets Claude Code report to aim
 ```
@@ -74,7 +75,13 @@ What opening does depends on the agent:
 aim                    Open the TUI
 aim list               Print all agents
 aim groups             Print existing groups
+aim start              Start the web server in the background
+aim stop               Stop it
+aim restart            Stop it and start it again
+aim status             Show whether it is running
+aim logs               Show its last messages
 aim serve [--host <IP address>] [--port <number>]
+                       Start the web server in this terminal
 aim register --title <text> [--group <name>] [--summary <text>] [--session <id>]
 aim hooks install      Add the hooks to Claude Code
 aim hooks uninstall    Remove them
@@ -82,15 +89,21 @@ aim hooks uninstall    Remove them
 
 ## Show the agents on other devices
 
-`aim serve` starts a read-only web server, for example for a dashboard on a tablet. It is off until you start it. To run it in the background:
+A read-only web server shows the agents to other devices, for example to a dashboard on a tablet. `make install` sets it up as a systemd user service. It is off until you start it:
 
 ```sh
-make install service              # also updates it
-systemctl --user start aim        # starts it now
-systemctl --user enable aim       # optional: starts it when you log in
+aim start      # start the server in the background
+aim stop       # stop it
+aim restart    # stop it and start it again
+aim status     # show whether it is running
+aim logs       # show its last messages. Add -f to follow them
 ```
 
+The server does not start at login. After a crash systemd starts it again. It stops when you log out.
+
 If the computer has a firewall, allow TCP port 6969, for example with `sudo ufw allow 6969/tcp`.
+
+To run the server in the terminal instead, use `aim serve`, or `make serve` to run your latest code without installing it. Both use the same port as the service, so run `aim stop` first.
 
 `GET http://<your-LAN-IP>:6969/api/agents` returns the agents, newest first:
 
@@ -102,7 +115,7 @@ If the computer has a firewall, allow TCP port 6969, for example with `sudo ufw 
 - `created` and `updated` are in seconds since 1970.
 - `title` is empty for an agent that did not register, because its title is the start of its prompt. Prompts are never sent.
 
-The server has no password and does not encrypt, so everyone on your network can read this list. Use `aim serve --host 127.0.0.1` to keep it on this computer, or stop the service on networks you do not trust.
+The server has no password and does not encrypt, so everyone on your network can read this list. On a network you do not trust, use `make install HOST=127.0.0.1` to keep it on this computer. `PORT` changes the port. Give the same options on every update.
 
 ## How it works
 
@@ -113,14 +126,14 @@ The server has no password and does not encrypt, so everyone on your network can
 
 ## Your data
 
-Titles, summaries, folders and the first prompt of each session are stored unencrypted in `~/.local/share/aim/aim.db`, in a folder that only you can read. `aim` sends nothing over the network, unless you start `aim serve`. Set `AIM_DATA_DIR` to use another folder.
+Titles, summaries, folders and the first prompt of each session are stored unencrypted in `~/.local/share/aim/aim.db`, in a folder that only you can read. `aim` sends nothing over the network, unless you start its web server. Set `AIM_DATA_DIR` to use another folder.
 
 ## Uninstall
 
 ```sh
 aim hooks uninstall
-systemctl --user disable --now aim    # if you installed the service
-rm -f ~/.local/share/systemd/user/aim.service
+aim stop
+rm ~/.local/share/systemd/user/aim.service
 rm ~/.local/bin/aim
 rm -r ~/.claude/skills/aim ~/.local/share/aim
 ```
