@@ -1,0 +1,31 @@
+README.md
+  s_fe7cbc29e07e97::t_e7c74d0acbffd4 115
+build.zig
+  s_fe7cbc29e07e97::t_faa2fa4721fc83 34-36
+src/background.zig
+  s_fe7cbc29e07e97::t_2c6af72067fcb9 36,57
+src/conversation.zig
+  s_fe7cbc29e07e97::t_01ec1842e9f202 1-175
+src/main.zig
+  s_fe7cbc29e07e97::t_5ab8e636941c76 117-120
+src/ui.zig
+  s_fe7cbc29e07e97::t_6d7a817b49a16b 4,56,835-836,839,841,869-873
+src/util.zig
+  s_fe7cbc29e07e97::t_9a727e3d38f98e 108-113
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.11",
+  "base_commit_sha": "9569c22fe3d1bd53b08a8c415a3495f26955228f",
+  "prompts": {},
+  "sessions": {
+    "s_fe7cbc29e07e97": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "63705ecc-accd-470a-97b7-86e04b7b1ea2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "ivan-wij <ivan.wijaya@tiket.com>"
+    }
+  }
+}
