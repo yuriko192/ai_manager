@@ -1,8 +1,11 @@
-//! A web server, so that other devices can show and control the agents. Each request needs the secret.
+//! A web server, so that other devices can show and control the agents. All traffic is encrypted, and each request
+//! must be signed by a paired device.
 const std = @import("std");
 const lifecycle = @import("lifecycle.zig");
+const pair = @import("pair.zig");
 const remote = @import("remote.zig");
-const secret = @import("secret.zig");
+const signature = @import("signature.zig");
+const tls = @import("tls.zig");
 const ui = @import("ui.zig");
 const util = @import("util.zig");
 const Ctx = util.Ctx;
@@ -56,15 +59,16 @@ pub fn run(ctx: Ctx, args: []const [:0]const u8) !void {
         error.InvalidHost => "the host must be an IP address",
         error.InvalidPort => "the port must be a number up to 65535",
     });
-    const key = secret.loadOrCreate(ctx) catch |err| {
-        try ctx.print("aim serve: cannot read the secret in {s}: {s}\n", .{ try secret.path(ctx), @errorName(err) });
+    const secure = tls.Server.init(ctx) catch |err| {
+        try ctx.print("aim serve: cannot use the key in {s}: {s}\n", .{ try tls.keyPath(ctx), @errorName(err) });
         std.process.exit(1);
     };
+    defer secure.deinit();
     if (isTaken(ctx, address)) return cannotListen(ctx, address, error.AddressInUse);
     // Without this, the port stays blocked for a minute after a restart.
     var server = address.listen(ctx.io, .{ .reuse_address = true }) catch |err| return cannotListen(ctx, address, err);
     defer server.deinit(ctx.io);
-    try ctx.print("Serving the agents on http://{f}/api/agents\n", .{address});
+    try ctx.print("Serving the agents on https://{f}/api/agents\n", .{address});
 
     var connections: std.Io.Group = .init;
     defer connections.cancel(ctx.io);
@@ -77,7 +81,7 @@ pub fn run(ctx: Ctx, args: []const [:0]const u8) !void {
                 continue;
             },
         };
-        connections.concurrent(ctx.io, handle, .{ ctx, key, stream }) catch stream.close(ctx.io);
+        connections.concurrent(ctx.io, handle, .{ ctx, secure, stream }) catch stream.close(ctx.io);
     }
 }
 
@@ -116,29 +120,35 @@ fn usage(ctx: Ctx, msg: []const u8) !void {
     std.process.exit(2);
 }
 
-fn handle(ctx: Ctx, key: secret.Secret, stream: std.Io.net.Stream) std.Io.Cancelable!void {
+fn handle(ctx: Ctx, secure: tls.Server, stream: std.Io.net.Stream) std.Io.Cancelable!void {
     defer stream.close(ctx.io);
     const Done = union(enum) { answered: void, too_slow: std.Io.Cancelable!void };
     var buf: [2]Done = undefined;
     var first: std.Io.Select(Done) = .init(ctx.io, &buf);
     defer first.cancelDiscard();
     first.concurrent(.too_slow, std.Io.sleep, .{ ctx.io, time_limit, .awake }) catch return;
-    first.concurrent(.answered, answer, .{ ctx, key, stream }) catch return;
+    first.concurrent(.answered, answer, .{ ctx, secure, stream }) catch return;
     _ = try first.await();
 }
 
-/// Errors only end this connection. The client may be gone, or not speak HTTP.
-fn answer(ctx: Ctx, key: secret.Secret, stream: std.Io.net.Stream) void {
+/// Errors only end this connection. The client may be gone, not trust the key, or not speak TLS or HTTP.
+fn answer(ctx: Ctx, secure: tls.Server, stream: std.Io.net.Stream) void {
+    var socket_in: [8192]u8 = undefined;
+    var socket_out: [8192]u8 = undefined;
+    var reader = stream.reader(ctx.io, &socket_in);
+    var writer = stream.writer(ctx.io, &socket_out);
     var in_buf: [8192]u8 = undefined;
     var out_buf: [8192]u8 = undefined;
-    var reader = stream.reader(ctx.io, &in_buf);
-    var writer = stream.writer(ctx.io, &out_buf);
-    var server: std.http.Server = .init(&reader.interface, &writer.interface);
+    var connection: tls.Connection = undefined;
+    connection.accept(secure, &reader.interface, &writer.interface, &in_buf, &out_buf) catch return;
+    defer connection.deinit();
+    defer connection.close();
+    var server: std.http.Server = .init(&connection.reader, &connection.writer);
     var request = server.receiveHead() catch return;
 
     var arena: std.heap.ArenaAllocator = .init(ctx.gpa);
     defer arena.deinit();
-    const reply = respond(ctx, key, arena.allocator(), &request) catch |err| blk: {
+    const reply = respond(ctx, arena.allocator(), &request, stream.socket.address) catch |err| blk: {
         std.log.err("cannot answer {s}", .{@errorName(err)});
         break :blk failure(.internal_server_error, "internal error");
     };
@@ -158,17 +168,42 @@ fn failure(status: std.http.Status, comptime message: []const u8) Reply {
     return .{ .status = status, .body = "{\"error\":\"" ++ message ++ "\"}" };
 }
 
-fn respond(ctx: Ctx, key: secret.Secret, arena: std.mem.Allocator, request: *std.http.Server.Request) !Reply {
-    var allowed = false;
+fn respond(ctx: Ctx, arena: std.mem.Allocator, request: *std.http.Server.Request, from: IpAddress) !Reply {
+    // Reading the body reuses the memory of the head, so copy what is needed from it.
+    const path_and_query = try arena.dupe(u8, request.head.target);
+    const path = std.mem.sliceTo(path_and_query, '?');
+    const method = request.head.method;
+    var signed: signature.Request = .{
+        .method = @tagName(method),
+        .target = path_and_query,
+        .time = "",
+        .nonce = "",
+        .signature = "",
+        .body = "",
+        .from = from,
+    };
     var headers = request.iterateHeaders();
     while (headers.next()) |h| {
-        if (std.ascii.eqlIgnoreCase(h.name, secret.header)) allowed = secret.matches(key, h.value);
+        if (std.ascii.eqlIgnoreCase(h.name, "aim-time")) signed.time = try arena.dupe(u8, h.value);
+        if (std.ascii.eqlIgnoreCase(h.name, "aim-nonce")) signed.nonce = try arena.dupe(u8, h.value);
+        if (std.ascii.eqlIgnoreCase(h.name, "aim-signature")) signed.signature = try arena.dupe(u8, h.value);
     }
-    if (!allowed) return failure(.unauthorized, "missing or wrong secret");
+    const pairs = std.mem.eql(u8, path, "/api/pair");
+    // Before reading the body, so that strangers cannot send much.
+    if (!pairs and signed.signature.len == 0) return refused;
+    const body = try readBody(arena, request) orelse return bad_input;
+    if (pairs) {
+        if (method != .POST) return failure(.method_not_allowed, "only POST is allowed");
+        return pairDevice(ctx, arena, parseInput(PairInput, arena, body) orelse return bad_input);
+    }
 
-    // Reading the body reuses the memory of the head.
-    const path = try arena.dupe(u8, std.mem.sliceTo(request.head.target, '?'));
-    const method = request.head.method;
+    signed.body = body;
+    switch (try checkSignature(ctx, arena, signed)) {
+        .ok => {},
+        .refused => return refused,
+        .wrong_time => return failure(.unauthorized, "wrong time"),
+        .waiting => return failure(.forbidden, "not confirmed yet"),
+    }
     const reads = method == .GET or method == .HEAD;
     if (std.mem.eql(u8, path, "/api/agents")) {
         if (!reads) return failure(.method_not_allowed, "only GET is allowed");
@@ -176,7 +211,7 @@ fn respond(ctx: Ctx, key: secret.Secret, arena: std.mem.Allocator, request: *std
     }
     if (std.mem.eql(u8, path, "/api/agents/stop")) {
         if (method != .POST) return failure(.method_not_allowed, "only POST is allowed");
-        const input = try readInput(StopInput, arena, request) orelse return bad_input;
+        const input = parseInput(StopInput, arena, body) orelse return bad_input;
         return stopAgents(ctx, arena, input);
     }
 
@@ -194,7 +229,7 @@ fn respond(ctx: Ctx, key: secret.Secret, arena: std.mem.Allocator, request: *std
         },
         .input => {
             if (method != .POST) return failure(.method_not_allowed, "only POST is allowed");
-            const input = try readInput(remote.Input, arena, request) orelse return bad_input;
+            const input = parseInput(remote.Input, arena, body) orelse return bad_input;
             const target = try findTarget(ctx, arena, id) orelse return not_in_tmux;
             remote.send(ctx, arena, target, input) catch |err| return remoteFailure(err);
             return done;
@@ -205,21 +240,51 @@ fn respond(ctx: Ctx, key: secret.Secret, arena: std.mem.Allocator, request: *std
         },
         .stop => {
             if (method != .POST) return failure(.method_not_allowed, "only POST is allowed");
-            const input = try readInput(StopInput, arena, request) orelse return bad_input;
+            const input = parseInput(StopInput, arena, body) orelse return bad_input;
             return stopAgent(ctx, arena, id, input);
         },
     }
 }
 
-/// Null if the body is not a `T` in JSON. A request without a body counts as an empty object.
-fn readInput(comptime T: type, arena: std.mem.Allocator, request: *std.http.Server.Request) !?T {
-    var body: []const u8 = "";
+/// Null if the body is too long or did not arrive.
+fn readBody(arena: std.mem.Allocator, request: *std.http.Server.Request) !?[]const u8 {
     // Without a length, reading would wait until the client closes the connection.
-    if (request.head.content_length != null or request.head.transfer_encoding != .none) {
-        var buf: [1024]u8 = undefined;
-        body = (try request.readerExpectContinue(&buf)).allocRemaining(arena, .limited(max_input)) catch return null;
-    }
+    if (request.head.content_length == null and request.head.transfer_encoding == .none) return "";
+    var buf: [1024]u8 = undefined;
+    return (try request.readerExpectContinue(&buf)).allocRemaining(arena, .limited(max_input)) catch null;
+}
+
+/// Null if the body is not a `T` in JSON. A request without a body counts as an empty object.
+fn parseInput(comptime T: type, arena: std.mem.Allocator, body: []const u8) ?T {
     return std.json.parseFromSliceLeaky(T, arena, if (body.len == 0) "{}" else body, .{}) catch null;
+}
+
+fn checkSignature(ctx: Ctx, arena: std.mem.Allocator, signed: signature.Request) !signature.Verdict {
+    const db = try Db.open(try util.dbPath(arena, ctx.data_dir));
+    defer db.close();
+    return signature.check(ctx, arena, db, signed);
+}
+
+const PairInput = struct {
+    /// From the QR code.
+    code: []const u8,
+    /// Shown to the user, who decides whether to pair the device.
+    name: []const u8,
+};
+
+/// Gives a new device its secret. It only works once the user agrees in the terminal with `aim pair`.
+fn pairDevice(ctx: Ctx, arena: std.mem.Allocator, input: PairInput) !Reply {
+    const db = try Db.open(try util.dbPath(arena, ctx.data_dir));
+    defer db.close();
+    const wrong_code = failure(.forbidden, "wrong or expired code");
+    const code_hash = pair.hashCode(input.code);
+    const pairing = try db.pairing(arena, &code_hash) orelse return wrong_code;
+    if (!util.alive(ctx, arena, pairing.pid, pairing.pid_start)) return wrong_code;
+
+    var fresh: signature.Secret = undefined;
+    try ctx.io.randomSecure(&fresh);
+    if (!try db.claimPairing(&code_hash, try pair.cleanName(arena, input.name), fresh, ctx.now())) return wrong_code;
+    return .{ .body = try std.fmt.allocPrint(arena, "{{\"secret\":\"{x}\"}}", .{&fresh}) };
 }
 
 /// Continues an ended agent in tmux. Does nothing if it is there already.
@@ -270,6 +335,7 @@ fn stopAgents(ctx: Ctx, arena: std.mem.Allocator, input: StopInput) !Reply {
 
 const done: Reply = .{ .body = "{}" };
 const bad_input = failure(.bad_request, "bad input");
+const refused = failure(.unauthorized, "not a paired device");
 const no_agent = failure(.not_found, "no such agent");
 
 const not_in_tmux = failure(.not_found, "no such agent in tmux");

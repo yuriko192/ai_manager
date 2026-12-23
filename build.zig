@@ -14,6 +14,10 @@ pub fn build(b: *std.Build) void {
         .imports = &.{.{ .name = "vaxis", .module = vaxis.module("vaxis") }},
     });
     mod.linkSystemLibrary("sqlite3", .{});
+    // For the encrypted connections of the web server.
+    mod.linkSystemLibrary("ssl", .{});
+    mod.linkSystemLibrary("crypto", .{});
+    mod.linkSystemLibrary("qrencode", .{});
 
     const exe = b.addExecutable(.{ .name = "aim", .root_module = mod });
     b.installArtifact(exe);

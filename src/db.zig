@@ -1,6 +1,7 @@
 //! SQLite store for agents. The C API is declared by hand because only a
 //! handful of functions are needed.
 const std = @import("std");
+const signature = @import("signature.zig");
 
 const Sqlite = opaque {};
 const CStmt = opaque {};
@@ -13,6 +14,8 @@ extern fn sqlite3_prepare_v2(db: *Sqlite, sql: [*]const u8, len: c_int, stmt: *?
 /// The destructor is declared as an integer so that SQLITE_TRANSIENT (-1) can be passed.
 extern fn sqlite3_bind_text(stmt: *CStmt, idx: c_int, text: [*]const u8, len: c_int, destructor: isize) c_int;
 extern fn sqlite3_bind_int64(stmt: *CStmt, idx: c_int, value: i64) c_int;
+extern fn sqlite3_changes(db: *Sqlite) c_int;
+extern fn sqlite3_last_insert_rowid(db: *Sqlite) i64;
 extern fn sqlite3_step(stmt: *CStmt) c_int;
 extern fn sqlite3_finalize(stmt: *CStmt) c_int;
 extern fn sqlite3_column_text(stmt: *CStmt, col: c_int) ?[*]const u8;
@@ -109,6 +112,20 @@ pub const Db = struct {
             \\  updated INTEGER NOT NULL DEFAULT 0,
             \\  job TEXT NOT NULL DEFAULT '',
             \\  tasks INTEGER NOT NULL DEFAULT 0
+            \\);
+            \\CREATE TABLE IF NOT EXISTS devices(
+            \\  id INTEGER PRIMARY KEY AUTOINCREMENT,
+            \\  name TEXT NOT NULL,
+            \\  secret TEXT NOT NULL,
+            \\  confirmed INTEGER NOT NULL DEFAULT 0,
+            \\  created INTEGER NOT NULL
+            \\);
+            \\CREATE TABLE IF NOT EXISTS pairings(
+            \\  code_hash TEXT PRIMARY KEY,
+            \\  expires INTEGER NOT NULL,
+            \\  pid INTEGER NOT NULL,
+            \\  pid_start INTEGER NOT NULL,
+            \\  device INTEGER NOT NULL DEFAULT 0
             \\);
         ;
         if (sqlite3_exec(h, schema, null, null, null) != 0) return error.Sqlite;
@@ -243,6 +260,118 @@ pub const Db = struct {
 
     pub fn remove(db: Db, id: []const u8) !void {
         try db.exec("DELETE FROM agents WHERE id=?1", .{id});
+    }
+
+    /// A device that the user pairs with `aim pair`.
+    pub const Device = struct {
+        id: i64,
+        name: []const u8,
+        secret: signature.Secret,
+        /// False until the user agrees.
+        confirmed: bool,
+        created: i64,
+    };
+
+    pub fn devices(db: Db, arena: std.mem.Allocator) ![]Device {
+        const s = try db.prepare("SELECT id,name,secret,confirmed,created FROM devices ORDER BY id", .{});
+        defer _ = sqlite3_finalize(s);
+        var out: std.ArrayList(Device) = .empty;
+        while (true) {
+            switch (sqlite3_step(s)) {
+                ROW => {},
+                DONE => break,
+                else => return error.Sqlite,
+            }
+            var secret: signature.Secret = undefined;
+            const hex = try text(arena, s, 2);
+            if (hex.len != 2 * secret.len) return error.InvalidSecret;
+            _ = try std.fmt.hexToBytes(&secret, hex);
+            try out.append(arena, .{
+                .id = sqlite3_column_int64(s, 0),
+                .name = try text(arena, s, 1),
+                .secret = secret,
+                .confirmed = sqlite3_column_int64(s, 3) != 0,
+                .created = sqlite3_column_int64(s, 4),
+            });
+        }
+        return out.items;
+    }
+
+    pub fn confirmDevice(db: Db, id: i64) !void {
+        try db.exec("UPDATE devices SET confirmed=1 WHERE id=?1", .{id});
+        if (sqlite3_changes(db.handle) == 0) return error.NoSuchDevice;
+    }
+
+    /// False if there is no such device.
+    pub fn removeDevice(db: Db, id: i64) !bool {
+        try db.exec("DELETE FROM devices WHERE id=?1", .{id});
+        return sqlite3_changes(db.handle) > 0;
+    }
+
+    /// A run of `aim pair`.
+    pub const Pairing = struct {
+        code_hash: []const u8,
+        expires: i64,
+        /// The process of `aim pair`. The code only works while it runs.
+        pid: i64,
+        pid_start: i64,
+        /// The device that used the code, or 0.
+        device: i64,
+    };
+
+    pub fn addPairing(db: Db, p: Pairing) !void {
+        try db.exec("INSERT INTO pairings(code_hash,expires,pid,pid_start) VALUES(?1,?2,?3,?4)", .{ p.code_hash, p.expires, p.pid, p.pid_start });
+    }
+
+    /// The device stays, if the user agreed to it.
+    pub fn removePairing(db: Db, code_hash: []const u8) !void {
+        try db.exec("DELETE FROM devices WHERE confirmed=0 AND id=(SELECT device FROM pairings WHERE code_hash=?1)", .{code_hash});
+        try db.exec("DELETE FROM pairings WHERE code_hash=?1", .{code_hash});
+    }
+
+    pub fn pairings(db: Db, arena: std.mem.Allocator) ![]Pairing {
+        const s = try db.prepare("SELECT code_hash,expires,pid,pid_start,device FROM pairings", .{});
+        defer _ = sqlite3_finalize(s);
+        var out: std.ArrayList(Pairing) = .empty;
+        while (true) {
+            switch (sqlite3_step(s)) {
+                ROW => {},
+                DONE => break,
+                else => return error.Sqlite,
+            }
+            try out.append(arena, .{
+                .code_hash = try text(arena, s, 0),
+                .expires = sqlite3_column_int64(s, 1),
+                .pid = sqlite3_column_int64(s, 2),
+                .pid_start = sqlite3_column_int64(s, 3),
+                .device = sqlite3_column_int64(s, 4),
+            });
+        }
+        return out.items;
+    }
+
+    pub fn pairing(db: Db, arena: std.mem.Allocator, code_hash: []const u8) !?Pairing {
+        for (try db.pairings(arena)) |p| if (std.mem.eql(u8, p.code_hash, code_hash)) return p;
+        return null;
+    }
+
+    pub fn pairingOf(db: Db, arena: std.mem.Allocator, device: i64) !?Pairing {
+        for (try db.pairings(arena)) |p| if (p.device == device) return p;
+        return null;
+    }
+
+    /// Uses up the code and adds the device, in one step, so that a code never works twice. False if the code does
+    /// not work any more.
+    pub fn claimPairing(db: Db, code_hash: []const u8, name: []const u8, secret: signature.Secret, now: i64) !bool {
+        try db.exec("BEGIN IMMEDIATE", .{});
+        errdefer db.exec("ROLLBACK", .{}) catch {};
+        const hex = std.fmt.bytesToHex(secret, .lower);
+        try db.exec("INSERT INTO devices(name,secret,created) VALUES(?1,?2,?3)", .{ name, &hex, now });
+        const id = sqlite3_last_insert_rowid(db.handle);
+        try db.exec("UPDATE pairings SET device=?2 WHERE code_hash=?1 AND device=0 AND expires>?3", .{ code_hash, id, now });
+        const claimed = sqlite3_changes(db.handle) == 1;
+        try db.exec(if (claimed) "COMMIT" else "ROLLBACK", .{});
+        return claimed;
     }
 
     pub const Group = struct { name: []const u8, titles: []const u8 };

@@ -24,7 +24,6 @@ install:
 	sed -e 's|@APP@|$(PREFIX)/bin/aim|' -e 's|@HOST@|$(HOST)|' -e 's|@PORT@|$(PORT)|' \
 		-e 's|@PATH@|$(subst %,%%,$(PATH))|' \
 		scripts/aim.service > "$(DESTDIR)$(PREFIX)/share/systemd/user/aim.service"
-	"$(PREFIX)/bin/aim" secret > /dev/null
 	systemctl --user daemon-reload
 	if systemctl --user --quiet is-active aim; then "$(PREFIX)/bin/aim" restart; fi
 

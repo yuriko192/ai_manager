@@ -23,7 +23,7 @@ Agents register what they are working on. `aim` groups similar tasks, lets you s
 - Zig 0.17.1
 - tmux (tested with 3.8a)
 - systemd, to run the web server in the background
-- SQLite 3, including its development files
+- SQLite 3, OpenSSL 3 or newer and libqrencode, including their development files
 - [Claude Code](https://claude.com/claude-code), the only agent supported so far
 - Optional: a Nerd Font for the folder icons. Ghostty has them built in.
 
@@ -103,7 +103,10 @@ aim status             Show whether it is running
 aim logs               Show its last messages
 aim serve [--host <IP address>] [--port <number>]
                        Start the web server in this terminal
-aim secret             Print the file with the secret for other devices
+aim pair [--host <name or IP address>] [--port <number>]
+                       Show a QR code that lets an app on another device control the agents
+aim devices            Print the paired devices
+aim unpair <number>    Lock out a device
 aim register --title <text> [--group <name>] [--summary <text>] [--session <id>]
 aim hooks install      Add the hooks to Claude Code
 aim hooks uninstall    Remove them
@@ -129,11 +132,60 @@ If the computer has a firewall, allow TCP port 6969, for example with `sudo ufw 
 
 To run the server in the terminal instead, use `aim serve`, or `make serve` to run your latest code without installing it. Both use the same port as the service, so run `aim stop` first.
 
-Each request needs the secret in an `aim-secret` header. `make install` creates it, and `aim secret` prints the file that holds it. To replace it, delete the file, run `aim secret` and `aim restart`, and build the dashboard app again.
+### Pair a device
+
+Each device needs to be paired once. Run this in a terminal:
 
 ```sh
-curl -H "aim-secret: $(cat "$(aim secret)")" http://<your-LAN-IP>:6969/api/agents
+aim pair
 ```
+
+It starts the server if needed and shows a QR code. Scan it in the app, or paste the link below it there. The app then shows a number of 6 digits. If the terminal shows the same number, answer `y`.
+
+The code works once, for 5 minutes, and only while `aim pair` runs. Do not show it to others.
+
+`aim devices` lists the paired devices with their numbers. `aim unpair <number>` locks one out from its next request, for example after you lose it.
+
+The QR code contains the IP address of the computer. If that changes, pair again, or use `aim pair --host my-pc.local` to put a name in the code instead.
+
+If you used a version with `aim secret`, pair your devices again. The old secret does not work any more, so you can delete `~/.local/share/aim/secret`.
+
+### Write an app for it
+
+**The link.** The QR code contains `aim://pair?server=<host:port>&key=<fingerprint>&code=<code>`. The fingerprint is the SHA-256 hash of the server's public key (its `SubjectPublicKeyInfo`), in base64url without padding.
+
+**The connection.** The server only speaks HTTPS, with TLS 1.2 or newer and a certificate that it signed itself. On **every** connection, compare the public key in the certificate with the fingerprint, and send nothing if they differ. Ignore the name and dates in the certificate. An app that skips this check is open to anyone in the network.
+
+**Pairing.** Send `POST /api/pair` with `{"code":"…","name":"Pixel 9"}`. The answer is `{"secret":"…"}`, with 32 bytes in hexadecimal. A code that is wrong, used or expired gives status 403. Do not send it twice.
+
+Calculate HMAC-SHA256 of the text `aim pair` with the secret. Read the first 4 bytes as a big-endian number, and show the remainder after dividing by 1,000,000 with 6 digits. Until the user agrees in the terminal, signed requests give status 403. After a refusal they give 401.
+
+**Each other request** needs these headers:
+
+- `aim-time`: seconds since 1970. It may differ by 60 seconds from the clock of the computer.
+- `aim-nonce`: 16 to 64 random characters, new for each request
+- `aim-signature`: HMAC-SHA256 with the secret, in lowercase hexadecimal, of these lines, joined by `\n` and without one at the end:
+  1. The method, such as `GET`
+  2. The path with its query, exactly as sent
+  3. The IP address that the device uses to reach the computer, as bytes in lowercase hexadecimal: `192.168.0.20` is `c0a80014`
+  4. `aim-time`
+  5. `aim-nonce`
+  6. SHA-256 of the body, in lowercase hexadecimal, also when the body is empty
+
+For example, with the secret `000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f`, this text:
+
+```
+POST
+/api/agents/stop
+c0a80014
+1798020000
+00112233445566778899aabbccddeeff
+945b8598389f04a2fef4e52f80313c4d23abbf6271f40ff7a5fb8d8b2e88abf4
+```
+
+gives `e324b4ac6c381ac6dd1a230d11a6295818409a6591d386f8e707be5401c8cc6e`. The body is `{"interrupt":true}`, and the number for pairing is `131 096`.
+
+Status 401 means `wrong time` or `not a paired device`. The second one also appears when the address in the signature is not the one that the server sees, for example through a VPN.
 
 ### `GET /api/agents`
 
@@ -174,7 +226,14 @@ This stops all agents, except those whose work it may interrupt. It returns how 
 
 ### Security
 
-Anyone with the secret can run commands on your computer through an agent. The server does not encrypt, so someone who can listen in on your network can read the secret and everything on the screens. On a network you do not trust, use `make install HOST=127.0.0.1` to keep the server on this computer. `PORT` changes the port. Give the same options on every update.
+A paired device can run commands on your computer through an agent, so only pair your own.
+
+- **Nobody in the network can listen in or pretend to be the computer.** The connection is encrypted, and the app knows the key of the computer from the QR code. This depends on the app checking that key.
+- **The secret of a device is only sent once**, while pairing. After that, the app signs each request. A signature only fits one request, from one IP address, for up to a minute on either side of its time. Within that time, the server would accept an exact copy.
+- **The computer keeps the secrets** in `~/.local/share/aim/aim.db`, and its own key in `tls-key.pem` next to it. Keep both out of shared backups. To replace the key, delete the file, run `aim restart` and pair your devices again.
+- **Not covered:** programs that already run as you on the computer, or that control the device.
+
+Use `make install HOST=127.0.0.1` to keep the server on this computer. `PORT` changes the port. Give the same options on every update.
 
 ## How it works
 
@@ -185,7 +244,7 @@ Anyone with the secret can run commands on your computer through an agent. The s
 
 ## Your data
 
-Titles, summaries, folders and the first prompt of each session are stored unencrypted in `~/.local/share/aim/aim.db`, in a folder that only you can read. `aim` sends nothing over the network, unless you start its web server. Set `AIM_DATA_DIR` to use another folder.
+Titles, summaries, folders, the first prompt of each session, and the secrets of paired devices are stored unencrypted in `~/.local/share/aim/aim.db`, in a folder that only you can read. `aim` sends nothing over the network, unless you start its web server. Set `AIM_DATA_DIR` to use another folder.
 
 ## Uninstall
 

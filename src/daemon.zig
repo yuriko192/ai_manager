@@ -25,17 +25,17 @@ pub fn run(ctx: Ctx, command: Command, args: []const [:0]const u8) !void {
     if (!ok) std.process.exit(1);
 }
 
-fn start(ctx: Ctx) !bool {
+pub fn start(ctx: Ctx) !bool {
     const address = try serviceAddress(ctx) orelse {
         try ctx.print("The service is not installed. Run `make install` in the folder of aim.\n", .{});
         return false;
     };
     if (try isRunning(ctx)) {
-        try ctx.print("Already running at http://{f}\n", .{address});
+        try ctx.print("Already running at https://{f}\n", .{address});
         return true;
     }
     if (serve.isAnswering(ctx, address)) {
-        try ctx.print("Another server is running at http://{f}, such as `aim serve` or `make serve`. Stop it first.\n", .{address});
+        try ctx.print("Another server is running at https://{f}, such as `aim serve` or `make serve`. Stop it first.\n", .{address});
         return false;
     }
     // systemd refuses to start a service that failed too often. This clears the count.
@@ -45,7 +45,7 @@ fn start(ctx: Ctx) !bool {
     for (0..100) |_| {
         if (!try isRunning(ctx)) break;
         if (serve.isAnswering(ctx, address)) {
-            try ctx.print("Running at http://{f}\n", .{address});
+            try ctx.print("Running at https://{f}\n", .{address});
             return true;
         }
         try ctx.io.sleep(.fromMilliseconds(50), .awake);
@@ -65,11 +65,11 @@ fn stop(ctx: Ctx) !bool {
 fn status(ctx: Ctx) !bool {
     const address = try serviceAddress(ctx) orelse try serve.parseAddress("127.0.0.1", serve.default_port);
     if (try isRunning(ctx)) {
-        try ctx.print("Running at http://{f} since {s}\n", .{ address, try property(ctx, "ActiveEnterTimestamp") });
+        try ctx.print("Running at https://{f} since {s}\n", .{ address, try property(ctx, "ActiveEnterTimestamp") });
         return true;
     }
     if (serve.isAnswering(ctx, address)) {
-        try ctx.print("Not running in the background, but another server is running at http://{f}, such as `aim serve`\n", .{address});
+        try ctx.print("Not running in the background, but another server is running at https://{f}, such as `aim serve`\n", .{address});
     } else if (try systemctl(ctx, &.{ "--quiet", "is-failed", service }, .ignore)) {
         try ctx.print("Stopped after an error. Run `aim logs` to see it.\n", .{});
     } else {
@@ -85,24 +85,31 @@ fn logs(ctx: Ctx, args: []const [:0]const u8) !void {
     return std.process.replace(ctx.io, .{ .argv = argv.items });
 }
 
-/// Where to reach the installed service from this computer. Null if it is not installed.
-fn serviceAddress(ctx: Ctx) !?IpAddress {
+pub const Endpoint = struct { host: []const u8 = serve.default_host, port: []const u8 = serve.default_port };
+
+/// Where the installed service listens. Null if it is not installed.
+pub fn endpoint(ctx: Ctx) !?Endpoint {
     const command = try property(ctx, "ExecStart");
     if (command.len == 0) return null;
-    var host: []const u8 = serve.default_host;
-    var port: []const u8 = serve.default_port;
+    var found: Endpoint = .{};
     var words = std.mem.tokenizeScalar(u8, command, ' ');
     while (words.next()) |word| {
-        if (std.mem.eql(u8, word, "--host")) host = words.next() orelse break;
-        if (std.mem.eql(u8, word, "--port")) port = words.next() orelse break;
+        if (std.mem.eql(u8, word, "--host")) found.host = words.next() orelse break;
+        if (std.mem.eql(u8, word, "--port")) found.port = words.next() orelse break;
     }
-    // This one stands for all addresses of the computer.
-    if (std.mem.eql(u8, host, "0.0.0.0")) host = "127.0.0.1";
-    // With a wrong option the server does not start, and says so in its log.
-    return serve.parseAddress(host, port) catch try serve.parseAddress("127.0.0.1", serve.default_port);
+    return found;
 }
 
-fn isRunning(ctx: Ctx) !bool {
+/// Where to reach the installed service from this computer. Null if it is not installed.
+fn serviceAddress(ctx: Ctx) !?IpAddress {
+    const found = try endpoint(ctx) orelse return null;
+    // This one stands for all addresses of the computer.
+    const host = if (std.mem.eql(u8, found.host, "0.0.0.0")) "127.0.0.1" else found.host;
+    // With a wrong option the server does not start, and says so in its log.
+    return serve.parseAddress(host, found.port) catch try serve.parseAddress("127.0.0.1", serve.default_port);
+}
+
+pub fn isRunning(ctx: Ctx) !bool {
     return systemctl(ctx, &.{ "--quiet", "is-active", service }, .ignore);
 }
 
