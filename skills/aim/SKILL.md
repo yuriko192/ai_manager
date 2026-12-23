@@ -44,6 +44,21 @@ aim register --ticket PROJ-123 --title "Fix login timeout" --summary "Reproducin
 - Only when the user asks for the card again, run `tprint task --key PROJ-123 --summary "Fix login timeout" --agent Claude --force`.
 - Only reading, summarizing or commenting on an issue is not working on it.
 
+## Printing a card without a Jira ticket
+
+Registering with `--group` prints nothing. Only when the user asks for a card, run:
+
+```
+tprint task --project "<group>" --summary "<title>" --note "<one or two sentences>" --agent Claude
+```
+
+- This creates a personal project with a key such as `PSNL-1` and prints its card. Tell the user the key.
+- Use the group and title that you registered with. The note describes the task.
+- A new title creates a new project. The same group and title print only once, unless you add `--force`.
+- `PSNL` keys are not Jira issues. Never pass them to `--ticket`. Run `tprint project show PSNL-1` to see what one is about.
+- Only when the user asks for an existing card again, run `tprint task --key PSNL-1 --agent Claude --force`.
+- Only when the user says that it is finished, run `tprint project move PSNL-1 done`.
+
 Leave secrets, tokens and customer data out of all fields.
 
 The session is detected automatically. If the command is missing or fails, carry on with the task and do not retry.

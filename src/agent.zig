@@ -318,6 +318,8 @@ fn remind(ctx: Ctx) !void {
     , .{});
     if (ticket.available(ctx)) try ctx.print(
         \\If the task is a Jira issue, add --ticket <key>, such as --ticket PROJ-123, and leave out --group. aim then groups by ticket and prints its card.
+        \\Any other task prints no card. Only if the user asks for one, run: tprint task --project "<group>" --summary "<title>" --note "<description>" --agent Claude
+        \\That creates a personal project with a key such as PSNL-1. It is not a Jira issue, so never pass it to --ticket.
         \\
     , .{});
 }

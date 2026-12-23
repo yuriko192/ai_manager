@@ -98,7 +98,7 @@ What opening does depends on the agent:
 
 Open the agent to show it in tmux again, with `claude attach`. Until then it has no preview, and other devices cannot control it. Closing that view, for example with `Ctrl+z`, does not stop the agent. **Stop** does.
 
-### Jira tickets and printed cards
+### Tickets and printed cards
 
 An agent that works on a Jira ticket can register with its key:
 
@@ -109,6 +109,8 @@ aim register --ticket PROJ-123 --title "Fix login timeout"
 The ticket becomes the group, so all agents on one ticket are together. A group that you chose by hand stays.
 
 If `tprint` is on your `PATH`, `aim` asks agents to do this, and has `tprint` print a card for each new ticket. The card has a QR code of the agent. Without `tprint`, `aim` does not mention tickets to agents, but `--ticket` still groups them.
+
+Without a Jira ticket, an agent only gets a group, and nothing is printed. If you ask the agent for a card, it runs `tprint task --project <group>`, which creates a personal project with a key such as `PSNL-1` and prints its card.
 
 To open the agent of a card, run `aim scan`, or press `c` in `aim`, and hold the card up to the camera. The first time, macOS asks whether your terminal may use the camera. Inside tmux, that is the terminal where the tmux server started.
 

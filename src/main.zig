@@ -36,7 +36,8 @@ const help =
     \\
     \\  aim register --title <text> [--ticket <key>] [--group <name>] [--summary <text>] [--session <id>]
     \\                         Used by agents to say what they are working on. A Jira ticket becomes the
-    \\                         group, and tprint prints its card if it is installed
+    \\                         group, and tprint prints its card if it is installed. Without a ticket,
+    \\                         nothing is printed
     \\  aim hooks install      Add hooks to Claude Code's settings (shows the changes first)
     \\  aim hooks uninstall    Remove them
     \\  aim hook <event>       Used by the hooks
