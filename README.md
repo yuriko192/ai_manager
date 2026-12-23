@@ -5,7 +5,7 @@ A terminal app to find, open and start AI agents.
 Agents register what they are working on. `aim` groups similar tasks, lets you search them, and opens any agent in a tmux session. You can leave an agent and it keeps working.
 
 ```
-╭─ Active 3  Inactive 8 ─────╮╭────────────────────────────────────────────╮
+╭─ Active 3  Inactive 8  All ╮╭────────────────────────────────────────────╮
 │▾ login  2 running, 1 waiti…││ Fix login timeout                          │
 │  ● Fix login timeout    now││ working  ~/shop                            │
 │  ◆ Add login rate limit  4m││ Token expiry check is wrong                │
@@ -51,14 +51,14 @@ Run `aim`.
 | `g` / `G` | Top / bottom |
 | `Ctrl+d` / `Ctrl+u` | Half a page down / up |
 | `s` or `/` | Show the search box. `Enter` keeps the matches, `Esc` clears them and hides the box |
-| `i` | Switch between the active and the inactive agents |
+| `[` / `]` | Previous / next list: active, inactive or all agents |
 | `n` | Start a new agent in a folder you choose |
 | `r` | Move the agent to another group, or rename the group |
 | `x` | Stop the agent, or remove an inactive one from the list. An idle agent with nothing running in the background stops without a question |
 | `Ctrl+x` | Stop all idle agents with nothing running in the background, without a question. Includes agents hidden by the search or a folded group |
 | `q` | Quit. Agents keep running |
 
-The list shows the active agents. Those that have ended are inactive and have a list of their own: press `i` or click **Inactive** above the list. Open one to resume its conversation, which makes it active again. An idle agent still runs, so it stays active. The search covers both lists, and the numbers above the list show how many agents match in each.
+The list shows the active agents. Those that have ended are inactive and have a list of their own: press `]` or click **Inactive** above the list. **All** shows both. Open one to resume its conversation, which makes it active again. An idle agent still runs, so it stays active. While you search, the numbers above the list show how many active and inactive agents match.
 
 The mouse works too: click to select, double-click to open, scroll the list or the preview, and click the buttons.
 
