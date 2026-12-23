@@ -21,7 +21,7 @@ const Event = union(enum) {
 };
 const Loop = vaxis.Loop(Event);
 
-const Action = enum { search, open, new, regroup, stop, stop_idle, quit, confirm, cancel, folder_text, folder_up };
+const Action = enum { search, open, new, regroup, copy_id, stop, stop_idle, quit, confirm, cancel, folder_text, folder_up };
 
 /// What a mouse press on a part of the screen does.
 const Hit = struct {
@@ -157,6 +157,8 @@ const App = struct {
     /// True while typed keys go to the search box.
     searching: bool = false,
     message: std.ArrayList(u8) = .empty,
+    /// Text for the terminal's clipboard, sent before the next frame.
+    copied: std.ArrayList(u8) = .empty,
     hits: std.ArrayList(Hit) = .empty,
     last_click_ms: i64 = 0,
     last_click_row: usize = std.math.maxInt(usize),
@@ -178,6 +180,7 @@ const App = struct {
         app.collapsed.deinit(gpa);
         app.selected_key.deinit(gpa);
         app.message.deinit(gpa);
+        app.copied.deinit(gpa);
         app.hits.deinit(gpa);
     }
 
@@ -243,6 +246,10 @@ const App = struct {
                 event = (try loop.tryEvent()) orelse break;
             }
             if (!redraw) continue;
+            if (app.copied.items.len > 0) {
+                try vx.copyToSystemClipboard(writer, null, .{ .text = app.copied.items });
+                app.copied.clearRetainingCapacity();
+            }
             app.draw(vx.window()) catch |e| app.say("Drawing failed: {t}", .{e});
             try vx.render(writer);
             try writer.flush();
@@ -455,6 +462,7 @@ const App = struct {
         });
         if (key.matches('n', .{})) return app.act(.new);
         if (key.matches('r', .{})) return app.act(.regroup);
+        if (key.matches('y', .{})) return app.act(.copy_id);
         if (key.matches('x', .{})) return app.act(.stop);
         if (key.matches('q', .{})) return app.act(.quit);
     }
@@ -701,6 +709,7 @@ const App = struct {
                     app.dialog = .stop;
                 } else try app.stop(a);
             },
+            .copy_id => try app.copyId(),
             .stop_idle => try app.stopIdle(),
             .confirm => {
                 app.dialog = .none;
@@ -749,6 +758,19 @@ const App = struct {
             try app.selected_key.appendSlice(app.ctx.gpa, name);
         }
         try app.reload();
+    }
+
+    fn copyId(app: *App) !void {
+        const a = app.current() orelse return app.say("Select an agent first.", .{});
+        if (app.ctx.env.get("TMUX") != null) {
+            // By default, tmux ignores programs that set the clipboard themselves.
+            const r = try tmux.run(app.ctx, app.data.allocator(), &.{ "set-buffer", "-w", "--", a.id });
+            if (!r.ok) return app.say("tmux: {s}", .{r.err});
+        } else {
+            app.copied.clearRetainingCapacity();
+            try app.copied.appendSlice(app.ctx.gpa, a.id);
+        }
+        app.say("Copied the agent ID: {s}", .{a.id});
     }
 
     fn interrupts(app: *App, a: Agent) !bool {
@@ -1049,7 +1071,9 @@ const App = struct {
         x = try app.button(win, x, 0, "Regroup (r)", .regroup, false);
         x = try app.button(win, x, 0, if (ended) "Remove (x)" else "Stop (x)", .stop, false);
         x = try app.button(win, x, 0, "Search (s)", .search, false);
-        _ = try app.button(win, x, 0, "Quit (q)", .quit, false);
+        x = try app.button(win, x, 0, "Quit (q)", .quit, false);
+        // Last, so that a narrow window cuts off this one and not the others.
+        if (app.current() != null) _ = try app.button(win, x, 0, "Copy ID (y)", .copy_id, false);
     }
 
     fn drawDialog(app: *App, win: vaxis.Window) !void {

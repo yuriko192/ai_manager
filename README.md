@@ -54,6 +54,7 @@ Run `aim`.
 | `[` / `]` | Previous / next list: all, active or inactive agents |
 | `n` | Start a new agent in a folder you choose |
 | `r` | Move the agent to another group, or rename the group |
+| `y` | Copy the agent's ID, for example for `claude --resume <id>`. The terminal must allow programs to set the clipboard (OSC 52) |
 | `x` | Stop the agent, or remove an inactive one from the list. An idle agent with nothing running in the background stops without a question |
 | `Ctrl+x` | Stop all idle agents with nothing running in the background, without a question. Includes agents hidden by the search or a folded group |
 | `q` | Quit. Agents keep running |
