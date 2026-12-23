@@ -206,6 +206,23 @@ This returns the agents, newest first:
 
 This starts a new agent in tmux, in the folder that you send as `{"folder":"~/shop"}`. The path must start with `/` or `~`. The answer is the ID of the agent, as `{"id":"…"}`. If the folder does not exist or cannot be used, the answer is status 404. Do not repeat a request that got no answer, because it may have started an agent.
 
+### `GET /api/folders?path=<path>`
+
+This lists the subfolders of a folder, so that the user can pick one for a new agent:
+
+```json
+{"path":"~/Source","parent":"~","folders":["dashboard","shop"]}
+```
+
+- The path must start with `/` or `~`. Encode it like a form value: a space is `+` or `%20`, and a plus sign is `%2B`. Without a path, this lists the home folder.
+- `parent` is `null` for `/`.
+- `folders` has names, sorted, without hidden folders and files.
+- If the folder does not exist, the answer is status 404 with `no such folder`. An older `aim` without this address answers 404 with `not found`. If `aim` may not read the folder, the status is 403.
+
+### `POST /api/folders`
+
+This creates the folder that you send as `{"folder":"~/Source/shop"}`, with the missing folders above it. The path must start with `/` or `~`. If the folder is there already, nothing changes, so you can repeat the request. The answer is the same as for `GET`. If `aim` may not create the folder, the status is 403. If a file is in the way, it is 409.
+
 ### `GET /api/agents/<id>/screen`
 
 This returns the terminal of the agent, with ANSI colors and up to 300 earlier lines, as `{"screen":"…","version":"…"}`. The version changes with the visible text.

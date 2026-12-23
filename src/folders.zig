@@ -21,6 +21,24 @@ fn isFolderIn(ctx: Ctx, dir: Dir, path: []const u8) bool {
     return stat.kind == .directory;
 }
 
+/// Creates a folder and the missing ones above it, unless it is there already.
+///
+/// Unlike `createDirPath`, this ends where folders cannot be created and Linux says that the path does not exist, such
+/// as in `/proc`.
+pub fn create(ctx: Ctx, path: []const u8) Dir.CreateDirError!void {
+    return createOne(ctx, path) catch |err| {
+        if (err != error.FileNotFound) return err;
+        try create(ctx, std.fs.path.dirname(path) orelse return err);
+        return createOne(ctx, path);
+    };
+}
+
+fn createOne(ctx: Ctx, path: []const u8) Dir.CreateDirError!void {
+    Dir.cwd().createDir(ctx.io, path, .default_dir) catch |err| {
+        if (err != error.PathAlreadyExists or !isFolder(ctx, path)) return err;
+    };
+}
+
 /// The subfolders of one folder, with at most one highlighted.
 pub const Browser = struct {
     arena: std.heap.ArenaAllocator,
@@ -96,7 +114,8 @@ pub const Browser = struct {
     }
 };
 
-fn list(ctx: Ctx, arena: std.mem.Allocator, path: []const u8, keep: ?[]const u8, hidden: bool) ![]const []const u8 {
+/// The names of the subfolders of `path`, sorted. Skips hidden ones unless `hidden` is true, but never the one named `keep`.
+pub fn list(ctx: Ctx, arena: std.mem.Allocator, path: []const u8, keep: ?[]const u8, hidden: bool) ![]const []const u8 {
     var dir = try Dir.cwd().openDir(ctx.io, path, .{ .iterate = true });
     defer dir.close(ctx.io);
     var names: std.ArrayList([]const u8) = .empty;
@@ -121,7 +140,7 @@ fn list(ctx: Ctx, arena: std.mem.Allocator, path: []const u8, keep: ?[]const u8,
 }
 
 /// Names with control characters could change the terminal when drawn.
-fn printable(name: []const u8) bool {
+pub fn printable(name: []const u8) bool {
     for (name) |c| if (c < ' ' or c == 0x7f) return false;
     return std.unicode.utf8ValidateSlice(name);
 }

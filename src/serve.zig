@@ -209,13 +209,23 @@ fn respond(ctx: Ctx, arena: std.mem.Allocator, request: *std.http.Server.Request
     if (std.mem.eql(u8, path, "/api/agents")) {
         if (reads) return .{ .body = try agentsJson(ctx, arena) };
         if (method != .POST) return failure(.method_not_allowed, "only GET and POST are allowed");
-        const input = parseInput(StartInput, arena, body) orelse return bad_input;
+        const input = parseInput(FolderInput, arena, body) orelse return bad_input;
         return startAgent(ctx, arena, input);
     }
     if (std.mem.eql(u8, path, "/api/agents/stop")) {
         if (method != .POST) return failure(.method_not_allowed, "only POST is allowed");
         const input = parseInput(StopInput, arena, body) orelse return bad_input;
         return stopAgents(ctx, arena, input);
+    }
+
+    if (std.mem.eql(u8, path, "/api/folders")) {
+        if (method == .POST) {
+            const input = parseInput(FolderInput, arena, body) orelse return bad_input;
+            return createFolder(ctx, arena, input.folder);
+        }
+        if (!reads) return failure(.method_not_allowed, "only GET and POST are allowed");
+        const typed = try queryValue(arena, path_and_query, "path") orelse "~";
+        return listFolders(ctx, arena, typed);
     }
 
     const prefix = "/api/agents/";
@@ -262,6 +272,20 @@ fn parseInput(comptime T: type, arena: std.mem.Allocator, body: []const u8) ?T {
     return std.json.parseFromSliceLeaky(T, arena, if (body.len == 0) "{}" else body, .{}) catch null;
 }
 
+/// The decoded value of `name` in the query, or null if it is not there.
+fn queryValue(arena: std.mem.Allocator, path_and_query: []const u8, name: []const u8) !?[]const u8 {
+    const start = std.mem.indexOfScalar(u8, path_and_query, '?') orelse return null;
+    var parts = std.mem.splitScalar(u8, path_and_query[start + 1 ..], '&');
+    while (parts.next()) |part| {
+        const key, const value = std.mem.cutScalar(u8, part, '=') orelse .{ part, "" };
+        if (!std.mem.eql(u8, key, name)) continue;
+        const text = try arena.dupe(u8, value);
+        std.mem.replaceScalar(u8, text, '+', ' ');
+        return std.Uri.percentDecodeInPlace(text);
+    }
+    return null;
+}
+
 fn checkSignature(ctx: Ctx, arena: std.mem.Allocator, signed: signature.Request) !signature.Verdict {
     const db = try Db.open(try util.dbPath(arena, ctx.data_dir));
     defer db.close();
@@ -290,20 +314,16 @@ fn pairDevice(ctx: Ctx, arena: std.mem.Allocator, input: PairInput) !Reply {
     return .{ .body = try std.fmt.allocPrint(arena, "{{\"secret\":\"{x}\"}}", .{&fresh}) };
 }
 
-const StartInput = struct {
+const FolderInput = struct {
     /// An absolute path. It may start with `~`.
     folder: []const u8,
 };
 
 /// Starts a new agent in tmux.
-fn startAgent(ctx: Ctx, arena: std.mem.Allocator, input: StartInput) !Reply {
-    const typed = input.folder;
-    const absolute = std.mem.startsWith(u8, typed, "/") or std.mem.eql(u8, typed, "~") or std.mem.startsWith(u8, typed, "~/");
-    // A path ends at a zero byte, so the rest would be ignored.
-    if (!absolute or std.mem.indexOfScalar(u8, typed, 0) != null) return bad_input;
-    const folder = try folders.resolve(ctx, arena, typed);
-    if (!folders.isFolder(ctx, folder)) return failure(.not_found, "no such folder");
-    std.Io.Dir.cwd().access(ctx.io, folder, .{ .execute = true }) catch return failure(.not_found, "no such folder");
+fn startAgent(ctx: Ctx, arena: std.mem.Allocator, input: FolderInput) !Reply {
+    const folder = try absoluteFolder(ctx, arena, input.folder) orelse return bad_input;
+    if (!folders.isFolder(ctx, folder)) return no_folder;
+    std.Io.Dir.cwd().access(ctx.io, folder, .{ .execute = true }) catch return no_folder;
 
     const db = try Db.open(try util.dbPath(arena, ctx.data_dir));
     defer db.close();
@@ -314,6 +334,47 @@ fn startAgent(ctx: Ctx, arena: std.mem.Allocator, input: StartInput) !Reply {
             return failure(.internal_server_error, "cannot start");
         },
     }
+}
+
+/// The full path of a folder that another device sent, or null if it does not start with `/` or `~`.
+fn absoluteFolder(ctx: Ctx, arena: std.mem.Allocator, typed: []const u8) !?[]const u8 {
+    const absolute = std.mem.startsWith(u8, typed, "/") or std.mem.eql(u8, typed, "~") or std.mem.startsWith(u8, typed, "~/");
+    // A path ends at a zero byte, so the rest would be ignored.
+    if (!absolute or std.mem.indexOfScalar(u8, typed, 0) != null) return null;
+    return try folders.resolve(ctx, arena, typed);
+}
+
+/// Lists the subfolders of a folder, so that the user can pick one for a new agent.
+fn listFolders(ctx: Ctx, arena: std.mem.Allocator, typed: []const u8) !Reply {
+    // JSON can only hold a path in UTF-8.
+    if (!std.unicode.utf8ValidateSlice(typed)) return bad_input;
+    const path = try absoluteFolder(ctx, arena, typed) orelse return bad_input;
+    const names = folders.list(ctx, arena, path, null, false) catch |err| switch (err) {
+        error.AccessDenied, error.PermissionDenied => return failure(.forbidden, "cannot read this folder"),
+        error.FileNotFound, error.NotDir, error.NameTooLong, error.SymLinkLoop, error.BadPathName => return no_folder,
+        else => return err,
+    };
+    const home = ctx.env.get("HOME") orelse "";
+    const parent = std.fs.path.dirname(path);
+    return .{ .body = try std.json.Stringify.valueAlloc(arena, .{
+        .path = try shortFolder(arena, path, home),
+        .parent = if (parent) |p| try shortFolder(arena, p, home) else null,
+        .folders = names,
+    }, .{}) };
+}
+
+/// Creates a folder and the missing ones above it. Does nothing if it is there already. Answers like `listFolders`.
+fn createFolder(ctx: Ctx, arena: std.mem.Allocator, typed: []const u8) !Reply {
+    // The list leaves out names with control characters, so the user could not find the folder again.
+    if (!folders.printable(typed)) return bad_input;
+    const path = try absoluteFolder(ctx, arena, typed) orelse return bad_input;
+    folders.create(ctx, path) catch |err| switch (err) {
+        error.AccessDenied, error.PermissionDenied, error.ReadOnlyFileSystem, error.FileNotFound => return failure(.forbidden, "cannot create this folder"),
+        error.NotDir, error.PathAlreadyExists => return failure(.conflict, "a file is in the way"),
+        error.NameTooLong, error.BadPathName => return bad_input,
+        else => return err,
+    };
+    return listFolders(ctx, arena, typed);
 }
 
 /// Continues an ended agent in tmux. Does nothing if it is there already.
@@ -365,6 +426,7 @@ fn stopAgents(ctx: Ctx, arena: std.mem.Allocator, input: StopInput) !Reply {
 const done: Reply = .{ .body = "{}" };
 const bad_input = failure(.bad_request, "bad input");
 const refused = failure(.unauthorized, "not a paired device");
+const no_folder = failure(.not_found, "no such folder");
 const no_agent = failure(.not_found, "no such agent");
 
 const not_in_tmux = failure(.not_found, "no such agent in tmux");
