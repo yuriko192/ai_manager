@@ -56,6 +56,8 @@ pub const Agent = struct {
     tmux: []const u8,
     /// tmux pane id when the agent runs in a session aim did not create, or empty.
     pane: []const u8,
+    /// Claude Code's id for a session in the background, for `claude attach`, or empty.
+    job: []const u8,
     pid: i64,
     pid_start: i64,
     created: i64,
@@ -73,7 +75,7 @@ pub const Agent = struct {
     }
 };
 
-const columns = "id,cwd,title,grp,summary,prompt,status,registered,tmux,pane,pid,pid_start,created,updated";
+const columns = "id,cwd,title,grp,summary,prompt,status,registered,tmux,pane,pid,pid_start,created,updated,job";
 
 pub const Db = struct {
     handle: *Sqlite,
@@ -102,10 +104,13 @@ pub const Db = struct {
             \\  pid INTEGER NOT NULL DEFAULT 0,
             \\  pid_start INTEGER NOT NULL DEFAULT 0,
             \\  created INTEGER NOT NULL DEFAULT 0,
-            \\  updated INTEGER NOT NULL DEFAULT 0
+            \\  updated INTEGER NOT NULL DEFAULT 0,
+            \\  job TEXT NOT NULL DEFAULT ''
             \\);
         ;
         if (sqlite3_exec(h, schema, null, null, null) != 0) return error.Sqlite;
+        // For databases from before this column. Fails when it is already there.
+        _ = sqlite3_exec(h, "ALTER TABLE agents ADD COLUMN job TEXT NOT NULL DEFAULT ''", null, null, null);
         return .{ .handle = h };
     }
 
@@ -169,6 +174,7 @@ pub const Db = struct {
                 .pid_start = sqlite3_column_int64(s, 11),
                 .created = sqlite3_column_int64(s, 12),
                 .updated = sqlite3_column_int64(s, 13),
+                .job = try text(arena, s, 14),
             });
         }
         return out.items;
@@ -196,6 +202,34 @@ pub const Db = struct {
 
     pub fn setGroup(db: Db, id: []const u8, group: []const u8, locked: bool) !void {
         try db.exec("UPDATE agents SET grp=?2, grp_locked=?3 WHERE id=?1", .{ id, group, @as(i64, @intFromBool(locked)) });
+    }
+
+    /// Records that the session runs in the background. After /clear the job holds a new
+    /// conversation, which also gets the tmux session that shows the job.
+    pub fn setJob(db: Db, id: []const u8, job: []const u8, pid: i64, pid_start: i64) !void {
+        try db.exec(
+            \\UPDATE agents SET pid=?3, pid_start=?4, pane='', job=?2,
+            \\  tmux=coalesce((SELECT tmux FROM agents WHERE job=?2 AND tmux<>'' LIMIT 1),'') WHERE id=?1
+        , .{ id, job, pid, pid_start });
+        try db.exec("UPDATE agents SET tmux='', job='' WHERE job=?1 AND id<>?2", .{ job, id });
+    }
+
+    /// Copies what is known about `origin` to the session that continues it, except what
+    /// that session already registered itself. `replace` also removes `origin`.
+    pub fn takeOver(db: Db, id: []const u8, origin: []const u8, replace: bool) !void {
+        try db.exec(
+            \\UPDATE agents SET
+            \\  title=iif(agents.registered,agents.title,o.title),
+            \\  summary=iif(agents.registered,agents.summary,o.summary),
+            \\  grp=iif(agents.grp_locked OR (agents.registered AND NOT o.grp_locked),agents.grp,o.grp),
+            \\  grp_locked=max(agents.grp_locked,o.grp_locked),
+            \\  prompt=iif(o.prompt='',agents.prompt,o.prompt),
+            \\  registered=max(agents.registered,o.registered)
+            \\FROM agents o WHERE agents.id=?1 AND o.id=?2
+        , .{ id, origin });
+        if (!replace) return;
+        try db.exec("UPDATE agents SET created=o.created FROM agents o WHERE agents.id=?1 AND o.id=?2", .{ id, origin });
+        try db.remove(origin);
     }
 
     pub fn remove(db: Db, id: []const u8) !void {

@@ -5,6 +5,7 @@ const secret = @import("secret.zig");
 const ui = @import("ui.zig");
 const util = @import("util.zig");
 const Ctx = util.Ctx;
+const background = @import("background.zig");
 const Db = @import("db.zig").Db;
 const Status = @import("db.zig").Status;
 const IpAddress = std.Io.net.IpAddress;
@@ -230,7 +231,10 @@ fn agentsJson(ctx: Ctx, arena: std.mem.Allocator) ![]const u8 {
             .group = a.group,
             .summary = a.summary,
             .status = a.status,
-            .resume_command = try std.fmt.allocPrint(arena, "claude --resume {s}", .{a.id}),
+            .resume_command = if (try background.exists(ctx, arena, a.job))
+                try std.fmt.allocPrint(arena, "claude attach {s}", .{a.job})
+            else
+                try std.fmt.allocPrint(arena, "claude --resume {s}", .{a.id}),
             .folder = try shortFolder(arena, a.cwd, home),
             .controllable = try a.target(arena) != null,
             .created = a.created,

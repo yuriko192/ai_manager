@@ -78,8 +78,15 @@ To return from an agent, click **Back** at the left of the tmux status bar, or p
 What opening does depends on the agent:
 
 - **Running in tmux:** shows it.
+- **Running in the background:** shows it in a new tmux session, see below.
 - **Ended:** resumes the conversation in a new tmux session.
 - **Running outside tmux:** offers a copy of the conversation, because a running program cannot be moved into tmux. The original keeps running.
+
+### Send an agent to the background
+
+`/background` in Claude Code ends the session and continues it as a copy, which runs without a terminal. `aim` shows the copy in place of the original, with the same title and group. The same goes for agents that you start with `claude --bg`.
+
+Open the agent to show it in tmux again, with `claude attach`. Until then it has no preview, and other devices cannot control it. Closing that view, for example with `Ctrl+z`, does not stop the agent. **Stop** does.
 
 ## Commands
 
@@ -134,7 +141,7 @@ This returns the agents, newest first:
 ```
 
 - `status` is `starting`, `working`, `needs_input`, `idle` or `ended`.
-- `id` is the session ID of Claude Code. `resume_command` continues the session, and only works in its `folder`.
+- `id` is the session ID of Claude Code. `resume_command` continues the session, and only works in its `folder`. For an agent in the background it is `claude attach …`.
 - `controllable` is true for an agent in tmux. The other addresses only work for those.
 - `created` and `updated` are in seconds since 1970.
 - `title` is empty for an agent that did not register, because its title is the start of its prompt. This list never contains prompts.

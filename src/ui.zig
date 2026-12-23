@@ -1,6 +1,7 @@
 const std = @import("std");
 const vaxis = @import("vaxis");
 const ansi = @import("ansi.zig");
+const background = @import("background.zig");
 const db_mod = @import("db.zig");
 const folders = @import("folders.zig");
 const settings = @import("settings.zig");
@@ -610,6 +611,7 @@ const App = struct {
             .open => {
                 const a = app.current() orelse return app.toggleGroup();
                 if (try a.target(app.data.allocator())) |target| return app.enter(target, a.tmux);
+                if (try background.exists(app.ctx, app.data.allocator(), a.job)) return app.start(.{ .attached = a });
                 if (a.status != .ended) {
                     app.dialog = .fork;
                     return;
@@ -689,6 +691,10 @@ const App = struct {
     }
 
     fn stop(app: *App, a: Agent) !void {
+        // Closing the tmux session only closes the view of an agent in the background.
+        if (a.job.len > 0 and util.alive(app.ctx, app.data.allocator(), a.pid, a.pid_start)) {
+            if (!try background.stop(app.ctx, app.data.allocator(), a.job)) return app.say("Claude Code could not stop this agent.", .{});
+        }
         if (a.tmux.len > 0) {
             const session = try std.fmt.allocPrint(app.data.allocator(), "={s}", .{a.tmux});
             _ = try tmux.run(app.ctx, app.data.allocator(), &.{ "kill-session", "-t", session });
@@ -700,7 +706,7 @@ const App = struct {
         try app.reload();
     }
 
-    const Start = union(enum) { blank: []const u8, resumed: Agent, forked: Agent };
+    const Start = union(enum) { blank: []const u8, resumed: Agent, forked: Agent, attached: Agent };
 
     /// The selected agent, or the first one of the selected group.
     fn near(app: *App) ?Agent {
@@ -715,12 +721,12 @@ const App = struct {
         const fresh = try util.uuid(ctx.io, arena);
 
         const id = switch (how) {
-            .resumed => |a| a.id,
+            .resumed, .attached => |a| a.id,
             else => fresh,
         };
         const cwd = switch (how) {
             .blank => |path| path,
-            .resumed, .forked => |a| a.cwd,
+            .resumed, .forked, .attached => |a| a.cwd,
         };
         std.Io.Dir.cwd().access(ctx.io, cwd, .{}) catch
             return app.say("The folder {s} no longer exists.", .{cwd});
@@ -730,23 +736,29 @@ const App = struct {
             .blank => &.{ claude, "--session-id", id },
             .resumed => &.{ claude, "--resume", id },
             .forked => |a| &.{ claude, "--resume", a.id, "--fork-session", "--session-id", id },
+            .attached => |a| &.{ claude, "attach", a.job },
         };
         const session = try tmux.newName(ctx, arena);
 
         try app.db.ensure(id, cwd, now);
         switch (how) {
             .blank => if (app.near()) |a| if (a.group.len > 0) try app.db.setGroup(id, a.group, true),
-            .resumed => {},
+            .resumed, .attached => {},
             .forked => |a| {
                 try app.db.exec("UPDATE agents SET title=?2, summary=?3, prompt=?4 WHERE id=?1", .{ id, a.title, a.summary, a.prompt });
                 try app.db.setGroup(id, a.group, false);
             },
         }
-        try app.db.exec("UPDATE agents SET tmux=?2, pane='', pid=0, status='starting', updated=?3 WHERE id=?1", .{ id, session, now });
+        // An agent that runs in the background only gets a view. Its process and status stay the same.
+        const running = how == .attached and how.attached.status != .ended;
+        if (running)
+            try app.db.exec("UPDATE agents SET tmux=?2, pane='' WHERE id=?1", .{ id, session })
+        else
+            try app.db.exec("UPDATE agents SET tmux=?2, pane='', pid=0, status='starting', updated=?3 WHERE id=?1", .{ id, session, now });
 
         const r = try tmux.create(ctx, arena, session, cwd, argv, null);
         if (!r.ok) {
-            if (how != .resumed) try app.db.remove(id);
+            if (how == .blank or how == .forked) try app.db.remove(id);
             return app.say("tmux: {s}", .{r.err});
         }
         app.selected_key.clearRetainingCapacity();
@@ -942,6 +954,8 @@ const App = struct {
         }
         const why = if (a.status == .ended)
             "This agent has ended. Open it to resume the conversation."
+        else if (a.job.len > 0)
+            "This agent runs in the background, so there is no preview yet. Open it to show it."
         else
             "This agent runs outside tmux, so there is no preview. Open it to continue in a copy.";
         _ = view.print(&.{.{ .text = why, .style = dim }}, .{ .wrap = .word });

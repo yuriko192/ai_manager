@@ -1,5 +1,6 @@
 //! What agents report: registration, Claude Code hook events and grouping.
 const std = @import("std");
+const background = @import("background.zig");
 const db_mod = @import("db.zig");
 const tmux = @import("tmux.zig");
 const util = @import("util.zig");
@@ -159,15 +160,19 @@ pub fn hook(ctx: Ctx, db: Db, name: []const u8) !void {
         try db.exec("UPDATE agents SET status='working', updated=?2 WHERE id=?1 AND status='needs_input'", .{ id, now });
         return showTitle(ctx, (try db.get(ctx.arena, id)) orelse return);
     }
+    var busy = false;
     if (event != .SessionEnd) {
         try db.ensure(id, string(input, "cwd"), now);
         const known = (try db.get(ctx.arena, id)).?;
-        if (event == .SessionStart or known.pid == 0) try locate(ctx, db, id);
+        const job = try background.current(ctx);
+        const new_job = job != null and known.job.len == 0;
+        if (event == .SessionStart or known.pid == 0 or new_job) try locate(ctx, db, id, job);
+        if (new_job) busy = try takeOver(ctx, db, id, job.?);
     }
 
     switch (event) {
         .SessionStart => {
-            if (!std.mem.eql(u8, string(input, "source"), "compact")) try db.setStatus(id, .idle, now);
+            if (!std.mem.eql(u8, string(input, "source"), "compact")) try db.setStatus(id, if (busy) .working else .idle, now);
             const a = (try db.get(ctx.arena, id)).?;
             if (!a.registered) try remind(ctx);
             // After /clear the session holds a new conversation.
@@ -206,20 +211,41 @@ pub fn hook(ctx: Ctx, db: Db, name: []const u8) !void {
     }
 }
 
+/// `/background` ends a session and continues it as a copy with a new id. The copy
+/// takes the place of the original in the list. Returns whether it is still working
+/// on the last prompt.
+fn takeOver(ctx: Ctx, db: Db, id: []const u8, job: background.Job) !bool {
+    const origin = try background.origin(ctx, job, id) orelse return false;
+    // The original reports its end at about the same time. If it keeps running, both stay in the list.
+    var ended = false;
+    for (0..20) |i| {
+        if (i > 0) try ctx.io.sleep(.fromMilliseconds(100), .awake);
+        const o = try db.get(ctx.arena, origin.id) orelse return origin.busy;
+        ended = o.status == .ended or !util.alive(ctx, ctx.arena, o.pid, o.pid_start);
+        if (ended) break;
+    }
+    try db.takeOver(id, origin.id, ended);
+    return origin.busy;
+}
+
 /// Records which process and tmux pane the session runs in.
-fn locate(ctx: Ctx, db: Db, id: []const u8) !void {
+fn locate(ctx: Ctx, db: Db, id: []const u8, job: ?background.Job) !void {
+    const reported = std.fmt.parseInt(i64, ctx.env.get("CLAUDE_PID") orelse "0", 10) catch 0;
     var pid: i64 = std.os.linux.getppid();
     var start: i64 = 0;
     while (util.proc(ctx, ctx.arena, pid)) |p| {
-        if (std.mem.startsWith(u8, p.comm, "claude")) {
+        // In the background the process has another name, and its parent is Claude Code's daemon.
+        if (pid == reported or std.mem.startsWith(u8, p.comm, "claude")) {
             start = p.start;
             break;
         }
         pid = p.ppid;
     } else {
-        pid = std.fmt.parseInt(i64, ctx.env.get("CLAUDE_PID") orelse "0", 10) catch 0;
+        pid = reported;
         start = if (util.proc(ctx, ctx.arena, pid)) |p| p.start else 0;
     }
+
+    if (job) |j| return db.setJob(id, j.id, pid, start);
 
     var session: []const u8 = "";
     var pane: []const u8 = "";
@@ -234,7 +260,7 @@ fn locate(ctx: Ctx, db: Db, id: []const u8) !void {
             if (p.pid == pid and std.mem.eql(u8, p.session, want)) session = want;
         };
     }
-    try db.exec("UPDATE agents SET pid=?2, pid_start=?3, tmux=?4, pane=?5 WHERE id=?1", .{ id, pid, start, session, pane });
+    try db.exec("UPDATE agents SET pid=?2, pid_start=?3, tmux=?4, pane=?5, job='' WHERE id=?1", .{ id, pid, start, session, pane });
     // After /clear the same tmux session holds a new conversation.
     if (session.len > 0) try db.exec("UPDATE agents SET tmux='', pane='' WHERE tmux=?1 AND id<>?2", .{ session, id });
 }
