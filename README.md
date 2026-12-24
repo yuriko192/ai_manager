@@ -191,8 +191,9 @@ These work in the details:
 
 | Key | Action |
 | --- | --- |
+| `Enter` on an agent | Open that agent. Double-clicking it does the same |
 | `J` / `K` | Go to the next / previous file |
-| `Enter`, `Tab` or `Space` | Fold or unfold the file, on its name or anywhere in its changes. Clicking the name does the same |
+| `Enter`, `Tab` or `Space` on a file | Fold or unfold it, on its name or anywhere in its changes. Clicking the name does the same |
 | `z` | Fold all files, or unfold them if they all are |
 
 An agent opens as it does from `aim`, and **Back** returns to the history. You get the conversation as it is now, not as it was at the commit.

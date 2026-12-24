@@ -30,7 +30,7 @@ const title_gap = "   ";
 const max_diff_lines = 20_000;
 
 const Action = enum { open, search, copy_id, fold, quit, confirm, cancel };
-const Target = union(enum) { action: Action, row: usize, editor: usize, details, file: usize };
+const Target = union(enum) { action: Action, row: usize, editor: usize, details, file: usize, agent: usize };
 /// What a mouse press on a part of the screen does.
 const Hit = struct { x: u16, y: u16, w: u16, h: u16, target: Target };
 
@@ -167,6 +167,8 @@ const App = struct {
     /// What drawing has to do: scroll so that the cursor is in the middle, or move the cursor to the middle, or nothing.
     align_details: enum { view, cursor, none } = .view,
     details_height: usize = 1,
+    /// The line of the first agent.
+    agents_top: usize = 0,
     /// How many lines there are above the first file.
     details_top: usize = 0,
 
@@ -561,7 +563,8 @@ const App = struct {
         if (key.matches('G', .{})) return app.moveTo(app.detailsLength());
         if (key.matches('J', .{})) return app.nextFile();
         if (key.matches('K', .{})) return app.previousFile();
-        if (key.matches(Key.enter, .{}) or key.matches(Key.tab, .{}) or key.matches(Key.space, .{})) return app.act(.fold);
+        if (key.matches(Key.enter, .{})) return app.act(if (app.currentEditor() != null) .open else .fold);
+        if (key.matches(Key.tab, .{}) or key.matches(Key.space, .{})) return app.act(.fold);
         if (key.matches('z', .{})) return app.foldAll();
         if (key.matches('o', .{})) return app.act(.open);
         if (key.matches('s', .{}) or key.matches('/', .{})) return app.act(.search);
@@ -591,6 +594,13 @@ const App = struct {
             if (app.cursor < end) return i;
         }
         return app.files.len - 1;
+    }
+
+    /// The agent in `editors` that the cursor is at.
+    fn currentEditor(app: *App) ?usize {
+        if (app.section != .details or app.cursor < app.agents_top) return null;
+        const i = app.cursor - app.agents_top;
+        return if (i < app.editors.len) i else null;
     }
 
     fn moveTo(app: *App, line: usize) void {
@@ -665,6 +675,14 @@ const App = struct {
                         try app.select(r);
                         if (double) try app.act(.open);
                     },
+                    .agent => |a| {
+                        app.message.clearRetainingCapacity();
+                        app.searching = false;
+                        app.section = .details;
+                        app.cursor = app.agents_top + a;
+                        app.align_details = .none;
+                        if (double) try app.act(.open);
+                    },
                     .details, .file => {
                         app.searching = false;
                         if (app.rows.len > 0) app.section = .details;
@@ -710,6 +728,7 @@ const App = struct {
             },
             .open => {
                 try app.loadDetails();
+                if (app.currentEditor()) |i| return app.openAgent(app.editors[i]);
                 switch (app.editors.len) {
                     0 => app.say("{s}", .{if (app.rows.len == 0) "Select a commit first." else "This commit does not name an agent."}),
                     1 => try app.openAgent(app.editors[0]),
@@ -731,7 +750,7 @@ const App = struct {
             },
             .copy_id => {
                 try app.loadDetails();
-                const i = if (app.dialog == .editors) app.chosen else 0;
+                const i = if (app.dialog == .editors) app.chosen else app.currentEditor() orelse 0;
                 if (i >= app.editors.len) return app.say("This commit does not name an agent.", .{});
                 const id = app.editors[i].id;
                 if (app.ctx.env.get("TMUX") != null) {
@@ -850,6 +869,8 @@ const App = struct {
             .fork => "y or Enter open a copy   n or Esc cancel",
             .none => if (app.searching)
                 "type to filter   Enter keep matches   Esc clear   ↑↓ select"
+            else if (app.currentEditor() != null)
+                "h commits   j/k move   Enter or o open this agent   y copy its ID   J next file"
             else if (app.section == .details)
                 "h commits   j/k move   J/K next, previous file   Enter fold   z fold all   g/G top, bottom   o open the agent"
             else
@@ -942,6 +963,7 @@ const App = struct {
         try lines.append(arena, .{ .text = "" });
         try lines.append(arena, .{ .text = "Agents", .style = heading });
         if (app.editors.len == 0) try lines.append(arena, .{ .text = "This commit does not name an agent.", .style = look.dim });
+        app.agents_top = lines.items.len;
         for (app.editors) |e| {
             const status = app.statusOf(e);
             try lines.append(arena, .{
@@ -1009,10 +1031,17 @@ const App = struct {
             const end = switch (app.lineAt(lines.items, i)) {
                 .file => |f| try app.drawFile(win.child(.{ .x_off = 1, .y_off = row, .width = win.width -| 2 }), f),
                 .line => |line| blk: {
+                    const agent = if (i >= app.agents_top and i < app.agents_top + app.editors.len) i - app.agents_top else null;
+                    const on = agent != null and app.currentEditor() == agent;
+                    if (agent) |n| {
+                        const rows = win.child(.{ .x_off = 1, .y_off = row, .width = win.width -| 2, .height = @intCast(app.rowsOf(win, lines.items, i)) });
+                        if (on) rows.fill(.{ .style = look.selected });
+                        try app.hit(rows, .{ .agent = n });
+                    }
                     var x: u16 = 1;
-                    if (line.icon.len > 0) x = text(win, row, x, line.icon, line.icon_style) + 1;
+                    if (line.icon.len > 0) x = text(win, row, x, line.icon, if (on) look.selected else line.icon_style) + 1;
                     const area = win.child(.{ .x_off = x, .y_off = row, .width = win.width -| (x + 1) });
-                    break :blk area.print(&.{.{ .text = line.text, .style = line.style }}, .{ .wrap = if (line.whole) .word else .grapheme });
+                    break :blk area.print(&.{.{ .text = line.text, .style = if (on) look.selected else line.style }}, .{ .wrap = if (line.whole) .word else .grapheme });
                 },
             };
             // After a line that exactly fills the width, it is already at the next one.
