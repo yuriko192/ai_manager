@@ -55,6 +55,7 @@ Run `aim`.
 | `[` / `]` | Previous / next list: all, active or inactive agents |
 | `n` | Start a new agent in a folder you choose |
 | `r` | Move the agent to another group, or rename the group |
+| `H` | Show the commits of the project of the agent, see [below](#open-the-agent-behind-a-commit). `q` goes back |
 | `y` | Copy the agent's ID, for example for `claude --resume <id>`. The terminal must allow programs to set the clipboard (OSC 52) |
 | `c` | Scan the QR code of a printed card with the camera, and open its agent. Only on macOS |
 | `x` | Stop the agent, or remove an inactive one from the list. An idle agent with nothing running in the background stops without a question |
@@ -172,7 +173,7 @@ This is a reminder for agents that forget, not a barrier. Repositories without j
 
 ### Open the agent behind a commit
 
-Run `aim history` in the folder of a jj repository. It shows all commits, and for the selected one its agents, message, files and the changes in them. A long title scrolls while it is selected.
+Run `aim history` in the folder of a jj repository, or press `H` on one of its agents in `aim`. It shows all commits, and for the selected one its agents, message, files and the changes in them. A long title scrolls while it is selected.
 
 The commits are at the left and the details at the right. `h` and `l` go from one to the other. These work in both:
 

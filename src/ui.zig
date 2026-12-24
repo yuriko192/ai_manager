@@ -4,6 +4,7 @@ const ansi = @import("ansi.zig");
 const conversation = @import("conversation.zig");
 const db_mod = @import("db.zig");
 const folders = @import("folders.zig");
+const history = @import("history.zig");
 const Regex = @import("regex.zig").Regex;
 const lifecycle = @import("lifecycle.zig");
 const look = @import("look.zig");
@@ -33,7 +34,7 @@ const Scanned = struct {
     text: anyerror![]const u8,
 };
 
-const Action = enum { search, open, new, regroup, copy_id, scan, stop, stop_idle, quit, confirm, cancel, folder_text, folder_up };
+const Action = enum { search, open, history, new, regroup, copy_id, scan, stop, stop_idle, quit, confirm, cancel, folder_text, folder_up };
 
 /// What a mouse press on a part of the screen does.
 const Hit = struct {
@@ -59,7 +60,12 @@ const Group = struct { name: []const u8, members: std.ArrayList(usize), live: us
 const Dialog = enum { none, stop, remove, fork, regroup, new, scan };
 
 /// Why the screen was closed.
-const Next = union(enum) { quit, attach: []const u8 };
+const Next = union(enum) {
+    quit,
+    attach: []const u8,
+    /// Show the commits of the project in this folder.
+    history: []const u8,
+};
 
 const accent = look.accent;
 const selected_style = look.selected;
@@ -140,6 +146,14 @@ pub fn run(ctx: Ctx, db: Db, options: Options) !void {
             .attach => |target| {
                 defer ctx.gpa.free(target);
                 if (!try open.attach(ctx, target)) app.say("tmux could not open this agent.", .{});
+            },
+            .history => |folder| {
+                defer ctx.gpa.free(folder);
+                switch (try history.show(ctx, db, folder, pick)) {
+                    .closed => {},
+                    .opened => return,
+                    .failed => |why| app.say("{s}", .{why}),
+                }
             },
         }
     }
@@ -532,6 +546,7 @@ const App = struct {
         });
         if (key.matches('n', .{})) return app.act(.new);
         if (key.matches('r', .{})) return app.act(.regroup);
+        if (key.matches('H', .{})) return app.act(.history);
         if (key.matches('y', .{})) return app.act(.copy_id);
         if (key.matches('c', .{})) return app.act(.scan);
         if (key.matches('x', .{})) return app.act(.stop);
@@ -862,6 +877,10 @@ const App = struct {
                 } else if (try app.interrupts(a)) {
                     app.dialog = .stop;
                 } else try app.stop(a);
+            },
+            .history => {
+                const a = app.near() orelse return app.say("Select an agent first.", .{});
+                app.next = .{ .history = try app.ctx.gpa.dupe(u8, a.cwd) };
             },
             .copy_id => try app.copyId(),
             .stop_idle => try app.stopIdle(),
@@ -1250,6 +1269,7 @@ const App = struct {
         x = try app.button(win, x, 0, if (ended) "Remove (x)" else "Stop (x)", .stop, false);
         x = try app.button(win, x, 0, "Search (s)", .search, false);
         x = try app.button(win, x, 0, "Scan (c)", .scan, false);
+        x = try app.button(win, x, 0, "History (H)", .history, false);
         x = try app.button(win, x, 0, "Quit (q)", .quit, false);
         // Last, so that a narrow window cuts off this one and not the others.
         if (app.current() != null) _ = try app.button(win, x, 0, "Copy ID (y)", .copy_id, false);

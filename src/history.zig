@@ -70,7 +70,7 @@ const File = struct {
     }
 };
 
-const Next = union(enum) { quit, attach: []const u8 };
+const Next = union(enum) { quit, opened, attach: []const u8 };
 
 /// An agent that changed the selected commit.
 const Editor = struct {
@@ -79,16 +79,36 @@ const Editor = struct {
     title: ?[]const u8,
 };
 
+/// Shows the history of the current folder.
 pub fn run(ctx: Ctx, db: Db) !void {
-    const here = try std.process.currentPathAlloc(ctx.io, ctx.arena);
+    switch (try show(ctx, db, try std.process.currentPathAlloc(ctx.io, ctx.arena), null)) {
+        .closed, .opened => {},
+        .failed => |why| {
+            try ctx.print("aim history: {s}\n", .{why});
+            std.process.exit(1);
+        },
+    }
+}
+
+pub const Outcome = union(enum) {
+    /// The user went back.
+    closed,
+    /// An agent was opened from a popup, which has to close now.
+    opened,
+    /// Why there is no history to show.
+    failed: []const u8,
+};
+
+pub fn show(ctx: Ctx, db: Db, here: []const u8, pick: ?open.Pick) !Outcome {
     const folder = try jj.repository(ctx, ctx.arena, here) orelse
-        return fail(ctx, "This folder is not in a jj repository, so there is no history to show.");
-    if (try util.findProgram(ctx, ctx.arena, "jj") == null) return fail(ctx, "`jj` was not found on your PATH.");
+        return .{ .failed = try std.fmt.allocPrint(ctx.arena, "{s} is not in a jj repository, so there is no history to show.", .{here}) };
+    if (try util.findProgram(ctx, ctx.arena, "jj") == null) return .{ .failed = "`jj` was not found on your PATH." };
 
     var app: App = .{
         .ctx = ctx,
         .db = db,
         .folder = folder,
+        .pick = pick,
         .history = .init(ctx.gpa),
         .data = .init(ctx.gpa),
         .details = .init(ctx.gpa),
@@ -96,14 +116,15 @@ pub fn run(ctx: Ctx, db: Db) !void {
         .search = .init(ctx.gpa),
     };
     defer app.deinit();
-    if (try app.loadHistory()) |why| return fail(ctx, why);
+    if (try app.loadHistory()) |why| return .{ .failed = try ctx.arena.dupe(u8, why) };
 
     // Bring back the terminal's own title on exit, because agents change it.
     const stdout = std.Io.File.stdout();
     try stdout.writeStreamingAll(ctx.io, vaxis.ctlseqs.title_push);
     defer stdout.writeStreamingAll(ctx.io, vaxis.ctlseqs.title_pop) catch {};
     while (true) switch (try app.screen()) {
-        .quit => return,
+        .quit => return .closed,
+        .opened => return .opened,
         .attach => |target| {
             defer ctx.gpa.free(target);
             if (!try open.attach(ctx, target)) app.say("tmux could not open this agent.", .{});
@@ -111,15 +132,11 @@ pub fn run(ctx: Ctx, db: Db) !void {
     };
 }
 
-fn fail(ctx: Ctx, why: []const u8) !void {
-    try ctx.print("aim history: {s}\n", .{why});
-    std.process.exit(1);
-}
-
 const App = struct {
     ctx: Ctx,
     db: Db,
     folder: []const u8,
+    pick: ?open.Pick,
 
     /// Holds the commits until the history changes.
     history: std.heap.ArenaAllocator,
@@ -761,9 +778,11 @@ const App = struct {
     }
 
     fn enterAgent(app: *App, id: []const u8, target: []const u8, session: []const u8) !void {
-        switch (try open.show(app.ctx, app.data.allocator(), app.db, id, target, session, null)) {
+        switch (try open.show(app.ctx, app.data.allocator(), app.db, id, target, session, app.pick)) {
             .attach => |t| app.next = .{ .attach = try app.ctx.gpa.dupe(u8, t) },
-            .switched => try app.reload(),
+            .switched => if (app.pick != null) {
+                app.next = .opened;
+            } else try app.reload(),
             .failed => |why| app.say("tmux: {s}", .{why}),
         }
     }
