@@ -174,14 +174,25 @@ This is a reminder for agents that forget, not a barrier. Repositories without j
 
 Run `aim history` in the folder of a jj repository. It shows all commits, and for the selected one its agents, message, files and the changes in them. A long title scrolls while it is selected.
 
+The commits are at the left and the details at the right. `h` and `l` go from one to the other. These work in both:
+
 | Key | Action |
 | --- | --- |
-| `l` or `Enter` | Open the agent that made the commit. If several agents changed it, choose one. The last editor is first |
-| `j` / `k`, `g` / `G`, `Ctrl+d` / `Ctrl+u` | Move, as in `aim` |
-| `J` / `K`, `Ctrl+f` / `Ctrl+b` | Scroll the changes at the right, by a few lines or a page. The mouse wheel works too |
+| `h` / `l` | Go to the commits / the details |
+| `Enter` | Open the agent that made the commit. If several agents changed it, choose one. The last editor is first |
+| `j` / `k`, `g` / `G`, `Ctrl+d` / `Ctrl+u` | Select a commit, or scroll the details |
+| `Ctrl+f` / `Ctrl+b` | Scroll the details by a page |
 | `s` or `/` | Search messages, authors, bookmarks, IDs of commits and titles of agents |
 | `y` | Copy the ID of the agent |
 | `q` | Quit |
+
+These work in the details:
+
+| Key | Action |
+| --- | --- |
+| `J` / `K` | Go to the next / previous file |
+| `Tab` or `Space` | Fold or unfold the file. Clicking its name does the same |
+| `z` | Fold all files, or unfold them if they all are |
 
 An agent opens as it does from `aim`, and **Back** returns to the history. You get the conversation as it is now, not as it was at the commit.
 

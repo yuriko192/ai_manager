@@ -29,8 +29,8 @@ const title_gap = "   ";
 /// Nobody reads more than this here, and it keeps scrolling fast.
 const max_diff_lines = 20_000;
 
-const Action = enum { open, search, copy_id, quit, confirm, cancel };
-const Target = union(enum) { action: Action, row: usize, editor: usize };
+const Action = enum { open, search, copy_id, fold, quit, confirm, cancel };
+const Target = union(enum) { action: Action, row: usize, editor: usize, details, file: usize };
 /// What a mouse press on a part of the screen does.
 const Hit = struct { x: u16, y: u16, w: u16, h: u16, target: Target };
 
@@ -40,6 +40,34 @@ const Dialog = union(enum) {
     editors,
     /// Whether to open a copy of the agent with this ID.
     fork: [36]u8,
+};
+
+/// The part of the screen that gets the keys.
+const Section = enum { commits, details };
+
+const Line = struct {
+    text: []const u8,
+    style: vaxis.Style = .{},
+    icon: []const u8 = "",
+    icon_style: vaxis.Style = .{},
+    /// Keep words whole where the text continues on the next line.
+    whole: bool = true,
+};
+
+/// A file that the selected commit changed.
+const File = struct {
+    name: []const u8,
+    /// Added, modified, deleted, renamed or copied: the first letter.
+    kind: u8 = 'M',
+    added: usize = 0,
+    removed: usize = 0,
+    changes: std.ArrayList(Line) = .empty,
+    folded: bool = false,
+
+    /// How many lines it has on the screen, with its name.
+    fn height(f: File) usize {
+        return if (f.folded) 1 else 1 + f.changes.items.len;
+    }
 };
 
 const Next = union(enum) { quit, attach: []const u8 };
@@ -110,13 +138,18 @@ const App = struct {
     /// The commits that match the search.
     rows: []const usize = &.{},
 
-    /// The commit that `editors`, `files` and `diff` belong to.
+    section: Section = .commits,
+    /// The commit that `editors` and `files` belong to.
     detailed: ?usize = null,
     editors: []const Editor = &.{},
-    files: []const u8 = "",
-    diff: []const Line = &.{},
+    files: []File = &.{},
+    /// The file that is folded or unfolded next.
+    file: usize = 0,
+    /// The first line that is visible of the details.
     details_scroll: usize = 0,
     details_height: usize = 1,
+    /// How many lines there are above the first file.
+    details_top: usize = 0,
 
     /// When the selected title started to scroll, and which commit it belongs to.
     title_start_ms: i64 = 0,
@@ -209,6 +242,8 @@ const App = struct {
                 }
                 redraw = redraw or event != .frame or app.title_scrolls;
                 if (app.next) |next| return next;
+                // Keys for the details need those of the selected commit, which drawing reads.
+                if (app.section == .details and app.rows.len > 0 and app.detailed != app.rows[app.selected]) break;
                 event = (try loop.tryEvent()) orelse break;
             }
             if (!redraw) continue;
@@ -323,8 +358,8 @@ const App = struct {
         if (app.detailed == i and i != null) return;
         app.detailed = null;
         app.editors = &.{};
-        app.files = "";
-        app.diff = &.{};
+        app.files = &.{};
+        app.file = 0;
         app.details_scroll = 0;
         _ = app.details.reset(.retain_capacity);
         const commit = app.commits[i orelse return];
@@ -337,46 +372,65 @@ const App = struct {
             try editors.append(arena, .{ .id = id, .title = if (c) |found| found.title else null });
         }
         app.editors = editors.items;
-        app.files = try jj.files(app.ctx, arena, app.folder, commit);
-        app.diff = try diffLines(arena, try jj.diff(app.ctx, arena, app.folder, commit));
+        app.files = try readFiles(arena, try jj.diff(app.ctx, arena, app.folder, commit));
         app.detailed = i;
     }
 
-    /// The changes of each file below its name, without the parts that only programs need.
-    fn diffLines(arena: std.mem.Allocator, diff: []const u8) ![]const Line {
-        const removed: vaxis.Style = .{ .fg = .{ .index = 1 } };
-        const added: vaxis.Style = .{ .fg = .{ .index = 2 } };
-        var lines: std.ArrayList(Line) = .empty;
+    /// Reads a diff in the format of git, and leaves out what only programs need.
+    fn readFiles(arena: std.mem.Allocator, diff: []const u8) ![]File {
+        const first = "diff --git ";
+        var files: std.ArrayList(File) = .empty;
         // Between the name of a file and its first change.
-        var header = false;
-        var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, diff, "\n"), '\n');
+        var header = true;
+        var count: usize = 0;
+        var it = std.mem.splitScalar(u8, diff, '\n');
         while (it.next()) |raw| {
             if (raw.len == 0) continue;
-            if (lines.items.len >= max_diff_lines) {
-                try lines.append(arena, .{ .text = "The rest is too long to show. Use `jj diff -r <commit>`.", .style = look.dim });
-                break;
-            }
-            const line = try plain(arena, raw);
-            if (std.mem.startsWith(u8, line, "diff --git ")) {
+            if (std.mem.startsWith(u8, raw, first)) {
                 header = true;
-                const name = if (std.mem.lastIndexOf(u8, line, " b/")) |at| line[at + 3 ..] else line["diff --git ".len..];
-                try lines.append(arena, .{ .text = "" });
-                try lines.append(arena, .{ .text = name, .style = .{ .bold = true, .ul_style = .single } });
-            } else if (std.mem.startsWith(u8, line, "@@")) {
-                header = false;
-                try lines.append(arena, .{ .text = line, .style = .{ .fg = look.accent, .dim = true }, .whole = false });
-            } else if (header) {
-                // Such as `rename from a` or `Binary files a and b differ`.
-                for ([_][]const u8{ "index ", "--- ", "+++ " }) |skip| {
-                    if (std.mem.startsWith(u8, line, skip)) break;
-                } else try lines.append(arena, .{ .text = line, .style = look.dim, .whole = false });
-            } else try lines.append(arena, .{ .text = line, .whole = false, .style = switch (line[0]) {
-                '-' => removed,
-                '+' => added,
+                const line = try plain(arena, raw);
+                // `a/<name> b/<name>`. When a file was renamed, its new name follows on a line of its own.
+                const names = line[first.len..];
+                try files.append(arena, .{ .name = if (names.len > 5) names[names.len - (names.len - 5) / 2 ..] else names });
+                continue;
+            }
+            if (files.items.len == 0) continue;
+            const f = &files.items[files.items.len - 1];
+            if (std.mem.startsWith(u8, raw, "@@")) header = false;
+            if (header) {
+                const kinds = [_]struct { []const u8, u8 }{
+                    .{ "new file", 'A' }, .{ "deleted file", 'D' }, .{ "rename from", 'R' }, .{ "copy from", 'C' },
+                };
+                for (kinds) |k| if (std.mem.startsWith(u8, raw, k[0])) {
+                    f.kind = k[1];
+                };
+                for ([_][]const u8{ "rename to ", "copy to " }) |to| if (std.mem.startsWith(u8, raw, to)) {
+                    f.name = try plain(arena, raw[to.len..]);
+                };
+                const useful = for ([_][]const u8{ "rename from", "copy from", "old mode", "new mode", "Binary files" }) |u| {
+                    if (std.mem.startsWith(u8, raw, u)) break true;
+                } else false;
+                if (useful) try f.changes.append(arena, .{ .text = try plain(arena, raw), .style = look.dim, .whole = false });
+                continue;
+            }
+            const style: vaxis.Style = switch (raw[0]) {
+                '+' => .{ .fg = .{ .index = 2 } },
+                '-' => .{ .fg = .{ .index = 1 } },
+                '@' => .{ .fg = look.accent, .dim = true },
                 else => .{},
-            } });
+            };
+            if (raw[0] == '+') f.added += 1;
+            if (raw[0] == '-') f.removed += 1;
+            count += 1;
+            if (count < max_diff_lines) {
+                try f.changes.append(arena, .{ .text = try plain(arena, raw), .style = style, .whole = false });
+            } else if (count == max_diff_lines) {
+                try f.changes.append(arena, .{ .text = "The other changes are too long to show. Use `jj show <commit>`.", .style = look.dim });
+            }
         }
-        return lines.items;
+        // Space before the next file.
+        for (files.items) |*f| if (f.changes.items.len > 0) try f.changes.append(arena, .{ .text = "" });
+        return files.items;
     }
 
     /// Text that keeps its indentation, unlike `util.clean`, but cannot confuse the terminal.
@@ -427,6 +481,10 @@ const App = struct {
         }
         app.message.clearRetainingCapacity();
         if (key.matches('c', .{ .ctrl = true })) return app.act(.quit);
+        // These scroll the details from both sections.
+        if (key.matches('f', .{ .ctrl = true }) and !app.searching) return app.scrollDetails(true, app.details_height -| 2);
+        if (key.matches('b', .{ .ctrl = true }) and !app.searching) return app.scrollDetails(false, app.details_height -| 2);
+        if (app.section == .details) return app.onDetailsKey(key);
         if (up) return app.select(app.selected -| 1);
         if (down) return app.select(app.selected + 1);
         if (key.matches(Key.page_up, .{})) return app.select(app.selected -| app.height);
@@ -454,15 +512,85 @@ const App = struct {
         if (key.matches('u', .{ .ctrl = true })) return app.select(app.selected -| half);
         if (key.matches('g', .{})) return app.select(0);
         if (key.matches('G', .{})) return app.select(app.rows.len -| 1);
-        // Capital letters move through the details at the right.
-        if (key.matches('J', .{})) app.details_scroll += 3;
-        if (key.matches('K', .{})) app.details_scroll -|= 3;
-        if (key.matches('f', .{ .ctrl = true })) app.details_scroll += app.details_height -| 2;
-        if (key.matches('b', .{ .ctrl = true })) app.details_scroll -|= app.details_height -| 2;
-        if (enter or key.matches('l', .{}) or key.matches(Key.right, .{})) return app.act(.open);
+        if (enter) return app.act(.open);
+        if (key.matches('l', .{}) or key.matches(Key.right, .{})) {
+            if (app.rows.len > 0) app.section = .details;
+            return;
+        }
         if (key.matches('s', .{}) or key.matches('/', .{})) return app.act(.search);
         if (key.matches('y', .{})) return app.act(.copy_id);
         if (key.matches('q', .{})) return app.act(.quit);
+    }
+
+    fn onDetailsKey(app: *App, key: Key) !void {
+        const half = @max(app.details_height / 2, 1);
+        if (key.matches('h', .{}) or key.matches(Key.left, .{}) or key.matches(Key.escape, .{})) {
+            app.section = .commits;
+            return;
+        }
+        if (key.matches('j', .{}) or key.matches(Key.down, .{})) return app.scrollDetails(true, 1);
+        if (key.matches('k', .{}) or key.matches(Key.up, .{})) return app.scrollDetails(false, 1);
+        if (key.matches('d', .{ .ctrl = true })) return app.scrollDetails(true, half);
+        if (key.matches('u', .{ .ctrl = true })) return app.scrollDetails(false, half);
+        if (key.matches(Key.page_down, .{})) return app.scrollDetails(true, app.details_height -| 2);
+        if (key.matches(Key.page_up, .{})) return app.scrollDetails(false, app.details_height -| 2);
+        if (key.matches('g', .{})) return app.scrollDetails(false, app.details_scroll);
+        if (key.matches('G', .{})) return app.scrollDetails(true, app.detailsLength());
+        if (key.matches('J', .{})) return app.selectFile(app.file + 1);
+        if (key.matches('K', .{})) return app.selectFile(app.file -| 1);
+        if (key.matches(Key.tab, .{}) or key.matches(Key.space, .{})) return app.act(.fold);
+        if (key.matches('z', .{})) return app.foldAll();
+        if (key.matches(Key.enter, .{})) return app.act(.open);
+        if (key.matches('s', .{}) or key.matches('/', .{})) return app.act(.search);
+        if (key.matches('y', .{})) return app.act(.copy_id);
+        if (key.matches('q', .{})) return app.act(.quit);
+    }
+
+    fn detailsLength(app: *App) usize {
+        var n = app.details_top;
+        for (app.files) |f| n += f.height();
+        return n;
+    }
+
+    /// The line with the name of the file.
+    fn fileLine(app: *App, file: usize) usize {
+        var n = app.details_top;
+        for (app.files[0..file]) |f| n += f.height();
+        return n;
+    }
+
+    /// The selected file stays selected while a part of it is visible.
+    fn scrollDetails(app: *App, down: bool, lines: usize) void {
+        // Drawing limits it to what there is, but the choice of the file needs that here.
+        app.details_scroll = if (down) @min(app.details_scroll + lines, app.detailsLength() -| 1) else app.details_scroll -| lines;
+        const end = app.details_scroll + app.details_height;
+        while (app.file + 1 < app.files.len and app.fileLine(app.file + 1) <= app.details_scroll) app.file += 1;
+        while (app.file > 0 and app.fileLine(app.file) >= end) app.file -= 1;
+    }
+
+    fn selectFile(app: *App, file: usize) void {
+        if (app.files.len == 0) return;
+        app.file = @min(file, app.files.len - 1);
+        const line = app.fileLine(app.file);
+        // Show its changes too, not only its name at the bottom.
+        if (line < app.details_scroll or line + app.files[app.file].height() > app.details_scroll + app.details_height)
+            app.details_scroll = line;
+    }
+
+    /// Unfolds all files if they are all folded.
+    fn foldAll(app: *App) void {
+        const fold = for (app.files) |f| {
+            if (!f.folded) break true;
+        } else false;
+        for (app.files) |*f| f.folded = fold;
+        app.showFile();
+    }
+
+    /// Scrolls up to the name of the file if that is not visible.
+    fn showFile(app: *App) void {
+        if (app.files.len == 0) return;
+        const line = app.fileLine(app.file);
+        if (line < app.details_scroll or line >= app.details_scroll + app.details_height) app.details_scroll = line;
     }
 
     fn searchChanged(app: *App) !void {
@@ -477,9 +605,10 @@ const App = struct {
         switch (m.button) {
             .wheel_up, .wheel_down => {
                 if (app.dialog != .none) return;
-                const scroll = if (x >= app.split) &app.details_scroll else &app.scroll;
+                const down = m.button == .wheel_down;
+                if (x >= app.split) return app.scrollDetails(down, 3);
                 // Drawing limits it to what there is.
-                if (m.button == .wheel_up) scroll.* -|= 3 else scroll.* += 3;
+                if (down) app.scroll += 3 else app.scroll -|= 3;
             },
             .left => {
                 // Later hits are drawn on top.
@@ -498,8 +627,16 @@ const App = struct {
                     .row => |r| {
                         app.message.clearRetainingCapacity();
                         app.searching = false;
+                        app.section = .commits;
                         try app.select(r);
                         if (double) try app.act(.open);
+                    },
+                    .details, .file => {
+                        app.searching = false;
+                        if (app.rows.len > 0) app.section = .details;
+                        if (target != .file or target.file >= app.files.len) return;
+                        app.file = target.file;
+                        try app.act(.fold);
                     },
                     .editor => |e| {
                         app.chosen = e;
@@ -525,8 +662,13 @@ const App = struct {
             .quit => app.next = .quit,
             .cancel => app.dialog = .none,
             .search => {
+                app.section = .commits;
                 app.search_open = true;
                 app.searching = true;
+            },
+            .fold => if (app.file < app.files.len) {
+                app.files[app.file].folded = !app.files[app.file].folded;
+                app.showFile();
             },
             .open => {
                 try app.loadDetails();
@@ -640,7 +782,7 @@ const App = struct {
 
         const body = win.height - top - 2;
         app.split = std.math.clamp(win.width * 3 / 10, 24, 56);
-        const list = win.child(.{ .y_off = top, .width = app.split, .height = body, .border = .{ .where = .all, .style = look.dim } });
+        const list = win.child(.{ .y_off = top, .width = app.split, .height = body, .border = .{ .where = .all, .style = app.border(.commits) } });
         try app.drawList(list);
         const count = if (app.rows.len == app.commits.len)
             try std.fmt.allocPrint(app.frame.allocator(), " {d} {s} ", .{ app.commits.len, if (app.commits.len == 1) "commit" else "commits" })
@@ -649,12 +791,16 @@ const App = struct {
         const title = win.child(.{ .x_off = 2, .y_off = top, .width = app.split - 3, .height = 1 });
         const name = try std.fmt.allocPrint(app.frame.allocator(), " {s}", .{std.fs.path.basename(app.folder)});
         _ = text(title, 0, text(title, 0, 0, name, .{ .fg = look.accent, .bold = true }), count, look.dim);
-        try app.drawDetails(win.child(.{ .x_off = app.split, .y_off = top, .height = body, .border = .{ .where = .all, .style = look.dim } }));
+        const side = win.child(.{ .x_off = app.split, .y_off = top, .height = body });
+        try app.hit(side, .details);
+        try app.drawDetails(side.child(.{ .border = .{ .where = .all, .style = app.border(.details) } }));
 
         const buttons = win.child(.{ .y_off = win.height - 2, .height = 1 });
         var x: u16 = 1;
-        x = try app.button(buttons, x, 0, "Open (l)", .open, true);
+        x = try app.button(buttons, x, 0, "Open (Enter)", .open, true);
         x = try app.button(buttons, x, 0, "Search (s)", .search, false);
+        if (app.section == .details and app.file < app.files.len)
+            x = try app.button(buttons, x, 0, if (app.files[app.file].folded) "Unfold (Tab)" else "Fold (Tab)", .fold, false);
         x = try app.button(buttons, x, 0, "Quit (q)", .quit, false);
         if (app.editors.len > 0) _ = try app.button(buttons, x, 0, "Copy ID (y)", .copy_id, false);
 
@@ -663,13 +809,20 @@ const App = struct {
             .fork => "y or Enter open a copy   n or Esc cancel",
             .none => if (app.searching)
                 "type to filter   Enter keep matches   Esc clear   ↑↓ select"
+            else if (app.section == .details)
+                "h commits   j/k scroll   J/K next, previous file   Tab fold   z fold all   g/G top, bottom   Enter open the agent"
             else
-                "j/k move   J/K or ^f/^b scroll the changes   l or Enter open the agent   g/G top, bottom   s search",
+                "j/k move   l details   Enter open the agent   g/G top, bottom   ^f/^b scroll the details   s search",
         };
         if (app.message.items.len > 0) {
             _ = text(win, win.height - 1, 1, app.message.items, .{ .fg = .{ .index = 3 } });
         } else _ = text(win, win.height - 1, 1, hint, look.dim);
         try app.drawDialog(win);
+    }
+
+    /// The section that gets the keys has a bright border.
+    fn border(app: *App, section: Section) vaxis.Style {
+        return if (app.section == section and !app.searching) .{ .fg = look.accent, .bold = true } else look.dim;
     }
 
     fn drawList(app: *App, win: vaxis.Window) !void {
@@ -682,8 +835,7 @@ const App = struct {
             return;
         }
         const now = app.ctx.now();
-        // The titles of agents get a column if there is space.
-        const agent_width: u16 = if (win.width >= 50) win.width / 3 else 3;
+        const chosen: vaxis.Style = if (app.section == .commits) look.selected else .{ .fg = look.accent, .bold = true };
         var y: u16 = 0;
         while (y < win.height and app.scroll + y < app.rows.len) : (y += 1) {
             const i = app.scroll + y;
@@ -691,25 +843,25 @@ const App = struct {
             const line = win.child(.{ .y_off = y, .height = 1 });
             try app.hit(line, .{ .row = i });
             const on = i == app.selected;
-            if (on) line.fill(.{ .style = look.selected });
-            const quiet: vaxis.Style = if (on) look.selected else look.dim;
+            if (on) line.fill(.{ .style = chosen });
+            const quiet: vaxis.Style = if (on) chosen else look.dim;
 
             const age = try look.ageText(arena, now - c.time);
             _ = text(line, 0, 5 -| @as(u16, @intCast(age.len)), age, quiet);
-            const subject = line.child(.{ .x_off = 6, .width = line.width -| (agent_width + 7) });
-            const title = try util.clean(arena, c.subject(), 300);
-            _ = text(subject, 0, 0, if (on) try app.scrolled(subject, title, app.rows[i]) else title, if (c.agents.len > 0 and !on) .{} else quiet);
-            if (c.agents.len == 0) continue;
 
-            const who = line.child(.{ .x_off = @intCast(line.width - agent_width), .width = agent_width });
-            const more = if (c.agents.len > 1) try std.fmt.allocPrint(arena, " +{d}", .{c.agents.len - 1}) else "";
-            const a = app.agents.get(app.latest(c.agents[0]));
-            const status: db_mod.Status = if (a) |known| known.status else .ended;
-            const col = text(who, 0, 0, look.statusIcon(status), if (on) look.selected else look.statusStyle(status));
-            if (agent_width < 10) continue;
-            const name = who.child(.{ .x_off = col + 1, .width = agent_width -| (col + 2 + @as(u16, @intCast(more.len))) });
-            const after = text(name, 0, 0, if (a) |known| known.displayTitle() else c.agents[0][0..8], quiet);
-            _ = text(who, 0, @min(col + 1 + after, agent_width), more, quiet);
+            // The title gets all the space that the agents do not need. Their names are in the details.
+            var end = line.width;
+            if (c.agents.len > 0) {
+                const status: db_mod.Status = if (app.agents.get(app.latest(c.agents[0]))) |a| a.status else .ended;
+                const more = if (c.agents.len > 1) try std.fmt.allocPrint(arena, "+{d}", .{c.agents.len - 1}) else "";
+                end = line.width -| (2 + line.gwidth(more));
+                const col = text(line, 0, end, look.statusIcon(status), if (on) chosen else look.statusStyle(status));
+                _ = text(line, 0, col, more, quiet);
+                end -|= 1;
+            }
+            const area = line.child(.{ .x_off = 6, .width = end -| 6 });
+            const title = try util.clean(arena, c.subject(), 300);
+            _ = text(area, 0, 0, if (on) try app.scrolled(area, title, app.rows[i]) else title, if (c.agents.len > 0 and !on) .{} else quiet);
         }
     }
 
@@ -734,15 +886,6 @@ const App = struct {
         for (0..skip) |_| _ = it.next();
         return if (it.next()) |first| twice[first.start..] else title;
     }
-
-    const Line = struct {
-        text: []const u8,
-        style: vaxis.Style = .{},
-        icon: []const u8 = "",
-        icon_style: vaxis.Style = .{},
-        /// Keep words whole where the text continues on the next line.
-        whole: bool = true,
-    };
 
     fn drawDetails(app: *App, win: vaxis.Window) !void {
         const c = app.commits[app.detailed orelse return];
@@ -786,33 +929,67 @@ const App = struct {
 
         try lines.append(arena, .{ .text = "" });
         try lines.append(arena, .{ .text = "Files", .style = heading });
-        var files = std.mem.tokenizeScalar(u8, app.files, '\n');
-        while (files.next()) |file| try lines.append(arena, .{ .text = try util.clean(arena, file, 4000) });
+        if (app.files.len == 0) try lines.append(arena, .{ .text = "This commit changes no files.", .style = look.dim });
+        app.details_top = lines.items.len;
+        app.details_height = @max(win.height, 1);
 
-        const height = win.height;
-        app.details_height = @max(height, 1);
-        const total = lines.items.len + app.diff.len;
         // Scroll until the last line is at the bottom. Long lines take several rows.
-        var last = total;
+        var last = app.detailsLength();
         var below: usize = 0;
         while (last > 0) : (last -= 1) {
-            const line = if (last > lines.items.len) app.diff[last - 1 - lines.items.len] else lines.items[last - 1];
-            below += win.gwidth(line.text) / @max(win.width -| 2, 1) + 1;
-            if (below > height) break;
+            const line = switch (app.lineAt(lines.items, last - 1)) {
+                .line => |l| l.text,
+                .file => |f| app.files[f].name,
+            };
+            below += win.gwidth(line) / @max(win.width -| 2, 1) + 1;
+            if (below > win.height) break;
         }
         app.details_scroll = @min(app.details_scroll, last);
 
         var row: u16 = 0;
-        for (app.details_scroll..total) |i| {
-            if (row >= height) break;
-            const line = if (i < lines.items.len) lines.items[i] else app.diff[i - lines.items.len];
-            var x: u16 = 1;
-            if (line.icon.len > 0) x = text(win, row, x, line.icon, line.icon_style) + 1;
-            const area = win.child(.{ .x_off = x, .y_off = row, .width = win.width -| (x + 1) });
-            const end = area.print(&.{.{ .text = line.text, .style = line.style }}, .{ .wrap = if (line.whole) .word else .grapheme });
+        for (app.details_scroll..app.detailsLength()) |i| {
+            if (row >= win.height) break;
+            const end = switch (app.lineAt(lines.items, i)) {
+                .file => |f| try app.drawFile(win.child(.{ .x_off = 1, .y_off = row, .width = win.width -| 2 }), f),
+                .line => |line| blk: {
+                    var x: u16 = 1;
+                    if (line.icon.len > 0) x = text(win, row, x, line.icon, line.icon_style) + 1;
+                    const area = win.child(.{ .x_off = x, .y_off = row, .width = win.width -| (x + 1) });
+                    break :blk area.print(&.{.{ .text = line.text, .style = line.style }}, .{ .wrap = if (line.whole) .word else .grapheme });
+                },
+            };
             // After a line that exactly fills the width, it is already at the next one.
             row += if (end.col == 0 and end.row > 0) end.row else end.row + 1;
         }
+    }
+
+    /// The line of the details at this place: one of `top`, the name of a file, or one of its changes.
+    fn lineAt(app: *App, top: []const Line, i: usize) union(enum) { line: Line, file: usize } {
+        if (i < top.len) return .{ .line = top[i] };
+        var rest = i - top.len;
+        for (app.files, 0..) |f, n| {
+            if (rest == 0) return .{ .file = n };
+            if (rest < f.height()) return .{ .line = f.changes.items[rest - 1] };
+            rest -= f.height();
+        }
+        unreachable;
+    }
+
+    fn drawFile(app: *App, win: vaxis.Window, i: usize) !vaxis.Window.PrintResult {
+        const f = app.files[i];
+        const arena = app.frame.allocator();
+        const on = app.section == .details and i == app.file;
+        const line = win.child(.{ .height = 1 });
+        if (on) line.fill(.{ .style = look.selected });
+        const name: vaxis.Style = if (on) look.selected else .{ .bold = true };
+        const end = win.print(&.{
+            .{ .text = if (f.folded) "▸ " else "▾ ", .style = if (on) look.selected else .{ .fg = look.accent } },
+            .{ .text = try std.fmt.allocPrint(arena, "{c} {s}", .{ f.kind, f.name }), .style = name },
+            .{ .text = try std.fmt.allocPrint(arena, "  +{d}", .{f.added}), .style = if (on) look.selected else .{ .fg = .{ .index = 2 } } },
+            .{ .text = try std.fmt.allocPrint(arena, " -{d}", .{f.removed}), .style = if (on) look.selected else .{ .fg = .{ .index = 1 } } },
+        }, .{ .wrap = .grapheme });
+        try app.hit(line, .{ .file = i });
+        return end;
     }
 
     /// Null if the agent cannot be opened any more.
