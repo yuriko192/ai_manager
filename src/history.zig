@@ -512,8 +512,8 @@ const App = struct {
         if (key.matches('u', .{ .ctrl = true })) return app.select(app.selected -| half);
         if (key.matches('g', .{})) return app.select(0);
         if (key.matches('G', .{})) return app.select(app.rows.len -| 1);
-        if (enter) return app.act(.open);
-        if (key.matches('l', .{}) or key.matches(Key.right, .{})) {
+        if (key.matches('o', .{})) return app.act(.open);
+        if (enter or key.matches('l', .{}) or key.matches(Key.right, .{})) {
             if (app.rows.len > 0) app.section = .details;
             return;
         }
@@ -538,9 +538,9 @@ const App = struct {
         if (key.matches('G', .{})) return app.scrollDetails(true, app.detailsLength());
         if (key.matches('J', .{})) return app.selectFile(app.file + 1);
         if (key.matches('K', .{})) return app.selectFile(app.file -| 1);
-        if (key.matches(Key.tab, .{}) or key.matches(Key.space, .{})) return app.act(.fold);
+        if (key.matches(Key.enter, .{}) or key.matches(Key.tab, .{}) or key.matches(Key.space, .{})) return app.act(.fold);
         if (key.matches('z', .{})) return app.foldAll();
-        if (key.matches(Key.enter, .{})) return app.act(.open);
+        if (key.matches('o', .{})) return app.act(.open);
         if (key.matches('s', .{}) or key.matches('/', .{})) return app.act(.search);
         if (key.matches('y', .{})) return app.act(.copy_id);
         if (key.matches('q', .{})) return app.act(.quit);
@@ -797,10 +797,10 @@ const App = struct {
 
         const buttons = win.child(.{ .y_off = win.height - 2, .height = 1 });
         var x: u16 = 1;
-        x = try app.button(buttons, x, 0, "Open (Enter)", .open, true);
+        x = try app.button(buttons, x, 0, "Open agent (o)", .open, true);
         x = try app.button(buttons, x, 0, "Search (s)", .search, false);
         if (app.section == .details and app.file < app.files.len)
-            x = try app.button(buttons, x, 0, if (app.files[app.file].folded) "Unfold (Tab)" else "Fold (Tab)", .fold, false);
+            x = try app.button(buttons, x, 0, if (app.files[app.file].folded) "Unfold (Enter)" else "Fold (Enter)", .fold, false);
         x = try app.button(buttons, x, 0, "Quit (q)", .quit, false);
         if (app.editors.len > 0) _ = try app.button(buttons, x, 0, "Copy ID (y)", .copy_id, false);
 
@@ -810,9 +810,9 @@ const App = struct {
             .none => if (app.searching)
                 "type to filter   Enter keep matches   Esc clear   ↑↓ select"
             else if (app.section == .details)
-                "h commits   j/k scroll   J/K next, previous file   Tab fold   z fold all   g/G top, bottom   Enter open the agent"
+                "h commits   j/k scroll   J/K next, previous file   Enter fold   z fold all   g/G top, bottom   o open the agent"
             else
-                "j/k move   l details   Enter open the agent   g/G top, bottom   ^f/^b scroll the details   s search",
+                "j/k move   l or Enter details   o open the agent   g/G top, bottom   ^f/^b scroll the details   s search",
         };
         if (app.message.items.len > 0) {
             _ = text(win, win.height - 1, 1, app.message.items, .{ .fg = .{ .index = 3 } });
