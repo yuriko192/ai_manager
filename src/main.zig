@@ -25,7 +25,7 @@ const help =
     \\                         Takes the options of Claude Code
     \\
     \\  aim start              Let other devices control the agents: start the web server in the background.
-    \\                         On Linux it then also starts at every login, until aim stop
+    \\                         It then also starts at every login, until aim stop
     \\  aim stop               Stop it
     \\  aim restart            Stop it and start it again
     \\  aim status             Show whether it is running

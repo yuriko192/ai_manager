@@ -1,7 +1,7 @@
 //! The web server as a launchd agent.
 //!
-//! launchd starts everything in ~/Library/LaunchAgents at login. The service must not start by itself, so its file is
-//! in another folder, and is only loaded while the server should run.
+//! launchd starts everything in ~/Library/LaunchAgents at login. The service must not start before the user asks for it,
+//! so its file is in another folder. A link in LaunchAgents makes it start at login.
 const std = @import("std");
 const util = @import("../util.zig");
 const Ctx = util.Ctx;
@@ -38,8 +38,16 @@ pub fn stop(ctx: Ctx) !bool {
     return false;
 }
 
-/// Not supported on macOS yet, so the server never starts at login.
-pub fn setStartAtLogin(_: Ctx, _: bool) !bool {
+/// Does not start or stop the server now.
+pub fn setStartAtLogin(ctx: Ctx, on: bool) !bool {
+    const cwd = std.Io.Dir.cwd();
+    const folder = try std.fs.path.join(ctx.arena, &.{ try ctx.home(), "Library/LaunchAgents" });
+    const link = try std.fs.path.join(ctx.arena, &.{ folder, name ++ ".plist" });
+    cwd.deleteFile(ctx.io, link) catch |e| if (e != error.FileNotFound) return e;
+    if (!on) return true;
+    try cwd.createDirPath(ctx.io, folder);
+    // Not a copy, so that the next `make install` also changes what starts at login.
+    try cwd.symLink(ctx.io, try file(ctx), link, .{});
     return true;
 }
 
