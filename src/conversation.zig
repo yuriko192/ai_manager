@@ -32,7 +32,8 @@ pub fn import(ctx: Ctx, arena: Allocator, db: Db, id: []const u8) !bool {
     return true;
 }
 
-fn find(ctx: Ctx, arena: Allocator, id: []const u8) !?Conversation {
+/// Null if it is not on this computer.
+pub fn find(ctx: Ctx, arena: Allocator, id: []const u8) !?Conversation {
     const root = try std.fs.path.join(arena, &.{ try ctx.claudeDir(arena), "projects" });
     var projects = std.Io.Dir.cwd().openDir(ctx.io, root, .{ .iterate = true }) catch return null;
     defer projects.close(ctx.io);

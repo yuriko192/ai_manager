@@ -4,6 +4,7 @@
 //! This is a reminder for agents that forget the rules, not a barrier: a command that is too unusual to understand
 //! is allowed.
 const std = @import("std");
+const jj = @import("jj.zig");
 const util = @import("util.zig");
 const Allocator = std.mem.Allocator;
 const Ctx = util.Ctx;
@@ -49,7 +50,7 @@ fn gitObjection(ctx: Ctx, words: Words, cwd: []const u8, subagent: bool) !?[]con
         if (i < words.len and std.mem.eql(u8, words[i - 1], "-C")) folder = try resolve(ctx, folder, words[i]);
     }
     if (i >= words.len or !std.mem.eql(u8, words[i], "commit")) return null;
-    if (!try usesJj(ctx, folder)) return null;
+    if (try jj.repository(ctx, ctx.arena, folder) == null) return null;
     if (subagent) return no_subagents;
     return "This is a jj repository, so do not use `git commit`. It leaves out the ID of the agent.\n" ++ own_work;
 }
@@ -57,7 +58,7 @@ fn gitObjection(ctx: Ctx, words: Words, cwd: []const u8, subagent: bool) !?[]con
 fn jjObjection(ctx: Ctx, words: Words, cwd: []const u8, subagent: bool) !?[]const u8 {
     const args = try Args.parse(ctx.arena, words);
     const folder = if (args.repository) |r| try resolve(ctx, cwd, r) else cwd;
-    if (!try usesJj(ctx, folder)) return null;
+    if (try jj.repository(ctx, ctx.arena, folder) == null) return null;
     if (args.ignore_immutable)
         return "Do not use --ignore-immutable. The commit belongs to the user or is already pushed. Make a new commit instead, or ask the user.";
     if (args.positional.len == 0) return null;
@@ -135,21 +136,6 @@ const Args = struct {
         return args;
     }
 };
-
-/// Whether the nearest repository is one of jj. A git worktree inside it is not.
-fn usesJj(ctx: Ctx, folder: []const u8) !bool {
-    var dir: ?[]const u8 = folder;
-    while (dir) |d| : (dir = std.fs.path.dirname(d)) {
-        if (exists(ctx, try std.fs.path.join(ctx.arena, &.{ d, ".jj" }))) return true;
-        if (exists(ctx, try std.fs.path.join(ctx.arena, &.{ d, ".git" }))) return false;
-    }
-    return false;
-}
-
-fn exists(ctx: Ctx, path: []const u8) bool {
-    std.Io.Dir.cwd().access(ctx.io, path, .{}) catch return false;
-    return true;
-}
 
 fn resolve(ctx: Ctx, folder: []const u8, path: []const u8) ![]const u8 {
     if (std.mem.eql(u8, path, "~")) return ctx.home();

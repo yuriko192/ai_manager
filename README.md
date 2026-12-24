@@ -128,7 +128,7 @@ Fix login timeout
 Agent-Id: e4bb5b55-bf34-4526-a5cf-4a043b9b875f
 ```
 
-`claude --resume <id>` continues that conversation. A commit that several agents changed has several IDs. Subagents use the ID of the agent that started them.
+`aim history` opens the agents behind the commits, see below. `claude --resume <id>` also continues that conversation. A commit that several agents changed has several IDs. Subagents use the ID of the agent that started them.
 
 The hooks give jj the ID, in `JJ_OP_USERNAME`, so `jj op log` shows it too. To get it into the commits, add this to your jj configuration (`jj config edit --user`). It needs jj 0.48 or newer:
 
@@ -170,11 +170,30 @@ Agents in the same folder share its uncommitted changes. So that each one commit
 
 This is a reminder for agents that forget, not a barrier. Repositories without jj are left alone, and so are git worktrees.
 
+### Open the agent behind a commit
+
+Run `aim history` in the folder of a jj repository. It shows all commits, and for the selected one its agents, message and files.
+
+| Key | Action |
+| --- | --- |
+| `l` or `Enter` | Open the agent that made the commit. If several agents changed it, choose one. The last editor is first |
+| `j` / `k`, `g` / `G`, `Ctrl+d` / `Ctrl+u` | Move, as in `aim` |
+| `s` or `/` | Search messages, authors, bookmarks, IDs of commits and titles of agents |
+| `y` | Copy the ID of the agent |
+| `q` | Quit |
+
+An agent opens as it does from `aim`, and **Back** returns to the history. You get the conversation as it is now, not as it was at the commit.
+
+Commits without an ID are dim, such as yours. If an agent changed a commit but its ID is missing there, `aim` can still find it in the log of jj, on the computer where the agent ran.
+
+The conversation must be on this computer. Claude Code deletes conversations after 30 days, unless you change `cleanupPeriodDays` in its settings. After `/background`, older commits open the copy that continues the conversation.
+
 ## Commands
 
 ```
 aim                    Open the TUI
 aim scan               Scan the QR code of a printed card and open its agent (macOS)
+aim history            Show the commits of the jj repository in this folder, and open the agents behind them
 aim list               Print all agents
 aim groups             Print existing groups
 aim claude [...]       Start Claude Code in tmux. Takes the options of Claude Code

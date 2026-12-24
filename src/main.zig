@@ -2,6 +2,7 @@ const std = @import("std");
 const agent = @import("agent.zig");
 const claude = @import("claude.zig");
 const daemon = @import("daemon.zig");
+const history = @import("history.zig");
 const pair = @import("pair.zig");
 const serve = @import("serve.zig");
 const settings = @import("settings.zig");
@@ -16,6 +17,7 @@ const help =
     \\
     \\  aim                    Open the TUI
     \\  aim scan               Open the agent of a printed card: scan its QR code with the camera (macOS)
+    \\  aim history            Show the commits of the jj repository in this folder, and open the agents behind them
     \\  aim list               Print all agents
     \\  aim groups             Print existing groups
     \\
@@ -67,6 +69,8 @@ pub fn main(init: std.process.Init) !void {
         try ui.run(ctx, db, .{ .scan = true });
     } else if (std.mem.eql(u8, cmd, "pick") and args.len == 4) {
         try ui.run(ctx, db, .{ .pick = .{ .client = args[2], .session = args[3] } });
+    } else if (std.mem.eql(u8, cmd, "history")) {
+        try history.run(ctx, db);
     } else if (std.mem.eql(u8, cmd, "register")) {
         try agent.register(ctx, db, args[2..]);
     } else if (std.mem.eql(u8, cmd, "groups")) {
