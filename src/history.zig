@@ -143,10 +143,12 @@ const App = struct {
     detailed: ?usize = null,
     editors: []const Editor = &.{},
     files: []File = &.{},
-    /// The file that is folded or unfolded next.
-    file: usize = 0,
+    /// The line of the details that the keys are at.
+    cursor: usize = 0,
     /// The first line that is visible of the details.
     details_scroll: usize = 0,
+    /// What drawing has to do: scroll so that the cursor is in the middle, or move the cursor to the middle, or nothing.
+    align_details: enum { view, cursor, none } = .view,
     details_height: usize = 1,
     /// How many lines there are above the first file.
     details_top: usize = 0,
@@ -234,7 +236,10 @@ const App = struct {
             // Handle everything that is queued before drawing once.
             while (true) {
                 switch (event) {
-                    .winsize => |ws| try vx.resize(ctx.gpa, writer, ws),
+                    .winsize => |ws| {
+                        try vx.resize(ctx.gpa, writer, ws);
+                        app.align_details = .view;
+                    },
                     .tick => app.reload() catch |e| app.say("That did not work: {t}", .{e}),
                     .key_press => |key| try app.onKey(key),
                     .mouse => |m| if (m.type == .press) try app.onMouse(m),
@@ -359,8 +364,9 @@ const App = struct {
         app.detailed = null;
         app.editors = &.{};
         app.files = &.{};
-        app.file = 0;
+        app.cursor = 0;
         app.details_scroll = 0;
+        app.align_details = .view;
         _ = app.details.reset(.retain_capacity);
         const commit = app.commits[i orelse return];
         const arena = app.details.allocator();
@@ -481,12 +487,11 @@ const App = struct {
         }
         app.message.clearRetainingCapacity();
         if (key.matches('c', .{ .ctrl = true })) return app.act(.quit);
-        // These scroll the details from both sections.
-        if (key.matches('f', .{ .ctrl = true }) and !app.searching) return app.scrollDetails(true, app.details_height -| 2);
-        if (key.matches('b', .{ .ctrl = true }) and !app.searching) return app.scrollDetails(false, app.details_height -| 2);
         if (app.section == .details) return app.onDetailsKey(key);
         if (up) return app.select(app.selected -| 1);
         if (down) return app.select(app.selected + 1);
+        if (key.matches('f', .{ .ctrl = true }) and !app.searching) return app.scrollDetails(true, app.details_height -| 2);
+        if (key.matches('b', .{ .ctrl = true }) and !app.searching) return app.scrollDetails(false, app.details_height -| 2);
         if (key.matches(Key.page_up, .{})) return app.select(app.selected -| app.height);
         if (key.matches(Key.page_down, .{})) return app.select(app.selected + app.height);
         if (escape) {
@@ -528,16 +533,17 @@ const App = struct {
             app.section = .commits;
             return;
         }
-        if (key.matches('j', .{}) or key.matches(Key.down, .{})) return app.scrollDetails(true, 1);
-        if (key.matches('k', .{}) or key.matches(Key.up, .{})) return app.scrollDetails(false, 1);
-        if (key.matches('d', .{ .ctrl = true })) return app.scrollDetails(true, half);
-        if (key.matches('u', .{ .ctrl = true })) return app.scrollDetails(false, half);
-        if (key.matches(Key.page_down, .{})) return app.scrollDetails(true, app.details_height -| 2);
-        if (key.matches(Key.page_up, .{})) return app.scrollDetails(false, app.details_height -| 2);
-        if (key.matches('g', .{})) return app.scrollDetails(false, app.details_scroll);
-        if (key.matches('G', .{})) return app.scrollDetails(true, app.detailsLength());
-        if (key.matches('J', .{})) return app.selectFile(app.file + 1);
-        if (key.matches('K', .{})) return app.selectFile(app.file -| 1);
+        const page = @max(app.details_height -| 2, 1);
+        if (key.matches('j', .{}) or key.matches(Key.down, .{})) return app.moveTo(app.cursor + 1);
+        if (key.matches('k', .{}) or key.matches(Key.up, .{})) return app.moveTo(app.cursor -| 1);
+        if (key.matches('d', .{ .ctrl = true })) return app.moveTo(app.cursor + half);
+        if (key.matches('u', .{ .ctrl = true })) return app.moveTo(app.cursor -| half);
+        if (key.matches('f', .{ .ctrl = true }) or key.matches(Key.page_down, .{})) return app.moveTo(app.cursor + page);
+        if (key.matches('b', .{ .ctrl = true }) or key.matches(Key.page_up, .{})) return app.moveTo(app.cursor -| page);
+        if (key.matches('g', .{})) return app.moveTo(0);
+        if (key.matches('G', .{})) return app.moveTo(app.detailsLength());
+        if (key.matches('J', .{})) return app.nextFile();
+        if (key.matches('K', .{})) return app.previousFile();
         if (key.matches(Key.enter, .{}) or key.matches(Key.tab, .{}) or key.matches(Key.space, .{})) return app.act(.fold);
         if (key.matches('z', .{})) return app.foldAll();
         if (key.matches('o', .{})) return app.act(.open);
@@ -559,38 +565,49 @@ const App = struct {
         return n;
     }
 
-    /// The selected file stays selected while a part of it is visible.
-    fn scrollDetails(app: *App, down: bool, lines: usize) void {
-        // Drawing limits it to what there is, but the choice of the file needs that here.
-        app.details_scroll = if (down) @min(app.details_scroll + lines, app.detailsLength() -| 1) else app.details_scroll -| lines;
-        const end = app.details_scroll + app.details_height;
-        while (app.file + 1 < app.files.len and app.fileLine(app.file + 1) <= app.details_scroll) app.file += 1;
-        while (app.file > 0 and app.fileLine(app.file) >= end) app.file -= 1;
+    /// The file whose name or changes the cursor is at, or null above the first one.
+    fn currentFile(app: *App) ?usize {
+        if (app.files.len == 0 or app.cursor < app.details_top) return null;
+        var end = app.details_top;
+        for (app.files, 0..) |f, i| {
+            end += f.height();
+            if (app.cursor < end) return i;
+        }
+        return app.files.len - 1;
     }
 
-    fn selectFile(app: *App, file: usize) void {
-        if (app.files.len == 0) return;
-        app.file = @min(file, app.files.len - 1);
-        const line = app.fileLine(app.file);
-        // Show its changes too, not only its name at the bottom.
-        if (line < app.details_scroll or line + app.files[app.file].height() > app.details_scroll + app.details_height)
-            app.details_scroll = line;
+    fn moveTo(app: *App, line: usize) void {
+        app.cursor = @min(line, app.detailsLength() -| 1);
+        app.align_details = .view;
+    }
+
+    /// Scrolls without the keys of the details, so the cursor follows the view and not the other way around.
+    fn scrollDetails(app: *App, down: bool, lines: usize) void {
+        // Drawing limits it to what there is.
+        if (down) app.details_scroll += lines else app.details_scroll -|= lines;
+        app.align_details = .cursor;
+    }
+
+    fn nextFile(app: *App) void {
+        for (0..app.files.len) |i| if (app.fileLine(i) > app.cursor) return app.moveTo(app.fileLine(i));
+    }
+
+    fn previousFile(app: *App) void {
+        var i = app.files.len;
+        while (i > 0) {
+            i -= 1;
+            if (app.fileLine(i) < app.cursor) return app.moveTo(app.fileLine(i));
+        }
     }
 
     /// Unfolds all files if they are all folded.
     fn foldAll(app: *App) void {
+        const file = app.currentFile();
         const fold = for (app.files) |f| {
             if (!f.folded) break true;
         } else false;
         for (app.files) |*f| f.folded = fold;
-        app.showFile();
-    }
-
-    /// Scrolls up to the name of the file if that is not visible.
-    fn showFile(app: *App) void {
-        if (app.files.len == 0) return;
-        const line = app.fileLine(app.file);
-        if (line < app.details_scroll or line >= app.details_scroll + app.details_height) app.details_scroll = line;
+        app.moveTo(if (file) |i| app.fileLine(i) else app.cursor);
     }
 
     fn searchChanged(app: *App) !void {
@@ -635,8 +652,10 @@ const App = struct {
                         app.searching = false;
                         if (app.rows.len > 0) app.section = .details;
                         if (target != .file or target.file >= app.files.len) return;
-                        app.file = target.file;
+                        app.cursor = app.fileLine(target.file);
                         try app.act(.fold);
+                        // The name stays below the mouse.
+                        app.align_details = .none;
                     },
                     .editor => |e| {
                         app.chosen = e;
@@ -666,9 +685,11 @@ const App = struct {
                 app.search_open = true;
                 app.searching = true;
             },
-            .fold => if (app.file < app.files.len) {
-                app.files[app.file].folded = !app.files[app.file].folded;
-                app.showFile();
+            .fold => {
+                const i = app.currentFile() orelse return;
+                app.files[i].folded = !app.files[i].folded;
+                // The line of the cursor may be gone now.
+                app.moveTo(app.fileLine(i));
             },
             .open => {
                 try app.loadDetails();
@@ -799,8 +820,9 @@ const App = struct {
         var x: u16 = 1;
         x = try app.button(buttons, x, 0, "Open agent (o)", .open, true);
         x = try app.button(buttons, x, 0, "Search (s)", .search, false);
-        if (app.section == .details and app.file < app.files.len)
-            x = try app.button(buttons, x, 0, if (app.files[app.file].folded) "Unfold (Enter)" else "Fold (Enter)", .fold, false);
+        if (app.section == .details) if (app.currentFile()) |i| {
+            x = try app.button(buttons, x, 0, if (app.files[i].folded) "Unfold (Enter)" else "Fold (Enter)", .fold, false);
+        };
         x = try app.button(buttons, x, 0, "Quit (q)", .quit, false);
         if (app.editors.len > 0) _ = try app.button(buttons, x, 0, "Copy ID (y)", .copy_id, false);
 
@@ -810,7 +832,7 @@ const App = struct {
             .none => if (app.searching)
                 "type to filter   Enter keep matches   Esc clear   ↑↓ select"
             else if (app.section == .details)
-                "h commits   j/k scroll   J/K next, previous file   Enter fold   z fold all   g/G top, bottom   o open the agent"
+                "h commits   j/k move   J/K next, previous file   Enter fold   z fold all   g/G top, bottom   o open the agent"
             else
                 "j/k move   l or Enter details   o open the agent   g/G top, bottom   ^f/^b scroll the details   s search",
         };
@@ -933,22 +955,38 @@ const App = struct {
         app.details_top = lines.items.len;
         app.details_height = @max(win.height, 1);
 
-        // Scroll until the last line is at the bottom. Long lines take several rows.
-        var last = app.detailsLength();
+        const length = app.detailsLength();
+        app.cursor = @min(app.cursor, length -| 1);
+        if (app.align_details == .view) {
+            var above: usize = 0;
+            app.details_scroll = app.cursor;
+            while (app.details_scroll > 0) : (app.details_scroll -= 1) {
+                above += app.rowsOf(win, lines.items, app.details_scroll - 1);
+                if (above > win.height / 2) break;
+            }
+        }
+        // Scroll until the last line is at the bottom.
+        var last = length;
         var below: usize = 0;
         while (last > 0) : (last -= 1) {
-            const line = switch (app.lineAt(lines.items, last - 1)) {
-                .line => |l| l.text,
-                .file => |f| app.files[f].name,
-            };
-            below += win.gwidth(line) / @max(win.width -| 2, 1) + 1;
+            below += app.rowsOf(win, lines.items, last - 1);
             if (below > win.height) break;
         }
         app.details_scroll = @min(app.details_scroll, last);
+        if (app.align_details == .cursor) {
+            var above: usize = 0;
+            app.cursor = app.details_scroll;
+            while (app.cursor + 1 < length) : (app.cursor += 1) {
+                above += app.rowsOf(win, lines.items, app.cursor);
+                if (above > win.height / 2) break;
+            }
+        }
+        app.align_details = .none;
 
         var row: u16 = 0;
-        for (app.details_scroll..app.detailsLength()) |i| {
+        for (app.details_scroll..length) |i| {
             if (row >= win.height) break;
+            if (app.section == .details and i == app.cursor) _ = text(win, row, 0, "▌", .{ .fg = look.accent });
             const end = switch (app.lineAt(lines.items, i)) {
                 .file => |f| try app.drawFile(win.child(.{ .x_off = 1, .y_off = row, .width = win.width -| 2 }), f),
                 .line => |line| blk: {
@@ -961,6 +999,15 @@ const App = struct {
             // After a line that exactly fills the width, it is already at the next one.
             row += if (end.col == 0 and end.row > 0) end.row else end.row + 1;
         }
+    }
+
+    /// How many rows a line takes. Long ones continue on the next row.
+    fn rowsOf(app: *App, win: vaxis.Window, top: []const Line, i: usize) usize {
+        const line = switch (app.lineAt(top, i)) {
+            .line => |l| l.text,
+            .file => |f| app.files[f].name,
+        };
+        return win.gwidth(line) / @max(win.width -| 2, 1) + 1;
     }
 
     /// The line of the details at this place: one of `top`, the name of a file, or one of its changes.
@@ -978,7 +1025,7 @@ const App = struct {
     fn drawFile(app: *App, win: vaxis.Window, i: usize) !vaxis.Window.PrintResult {
         const f = app.files[i];
         const arena = app.frame.allocator();
-        const on = app.section == .details and i == app.file;
+        const on = app.section == .details and app.cursor == app.fileLine(i);
         const line = win.child(.{ .height = 1 });
         if (on) line.fill(.{ .style = look.selected });
         const name: vaxis.Style = if (on) look.selected else .{ .bold = true };

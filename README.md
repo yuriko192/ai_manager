@@ -180,7 +180,7 @@ The commits are at the left and the details at the right. `h` and `l` go from on
 | --- | --- |
 | `h` / `l` | Go to the commits / the details. `Enter` on a commit also goes to its details |
 | `o` | Open the agent that made the commit. If several agents changed it, choose one. The last editor is first |
-| `j` / `k`, `g` / `G`, `Ctrl+d` / `Ctrl+u` | Select a commit, or scroll the details |
+| `j` / `k`, `g` / `G`, `Ctrl+d` / `Ctrl+u` | Select a commit, or move through the lines of the details. A mark at the left shows the line, and the name of a file is highlighted |
 | `Ctrl+f` / `Ctrl+b` | Scroll the details by a page |
 | `s` or `/` | Search messages, authors, bookmarks, IDs of commits and titles of agents |
 | `y` | Copy the ID of the agent |
@@ -191,7 +191,7 @@ These work in the details:
 | Key | Action |
 | --- | --- |
 | `J` / `K` | Go to the next / previous file |
-| `Enter`, `Tab` or `Space` | Fold or unfold the file. Clicking its name does the same |
+| `Enter`, `Tab` or `Space` | Fold or unfold the file, on its name or anywhere in its changes. Clicking the name does the same |
 | `z` | Fold all files, or unfold them if they all are |
 
 An agent opens as it does from `aim`, and **Back** returns to the history. You get the conversation as it is now, not as it was at the commit.
