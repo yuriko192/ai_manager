@@ -118,6 +118,10 @@ pub const Db = struct {
             \\  job TEXT NOT NULL DEFAULT '',
             \\  tasks INTEGER NOT NULL DEFAULT 0
             \\);
+            \\CREATE TABLE IF NOT EXISTS continued(
+            \\  id TEXT PRIMARY KEY,
+            \\  by TEXT NOT NULL
+            \\);
             \\CREATE TABLE IF NOT EXISTS devices(
             \\  id INTEGER PRIMARY KEY AUTOINCREMENT,
             \\  name TEXT NOT NULL,
@@ -260,7 +264,20 @@ pub const Db = struct {
         , .{ id, origin });
         if (!replace) return;
         try db.exec("UPDATE agents SET created=o.created FROM agents o WHERE agents.id=?1 AND o.id=?2", .{ id, origin });
+        try db.exec("INSERT OR REPLACE INTO continued(id,by) VALUES(?1,?2)", .{ origin, id });
         try db.remove(origin);
+    }
+
+    /// The sessions that were replaced by another one, which continues their conversation.
+    pub fn continued(db: Db, arena: std.mem.Allocator) !std.StringHashMapUnmanaged([]const u8) {
+        const s = try db.prepare("SELECT id, by FROM continued", .{});
+        defer _ = sqlite3_finalize(s);
+        var out: std.StringHashMapUnmanaged([]const u8) = .empty;
+        while (true) switch (sqlite3_step(s)) {
+            ROW => try out.put(arena, try text(arena, s, 0), try text(arena, s, 1)),
+            DONE => return out,
+            else => return error.Sqlite,
+        };
     }
 
     pub fn remove(db: Db, id: []const u8) !void {
