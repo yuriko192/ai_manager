@@ -172,12 +172,13 @@ This is a reminder for agents that forget, not a barrier. Repositories without j
 
 ### Open the agent behind a commit
 
-Run `aim history` in the folder of a jj repository. It shows all commits, and for the selected one its agents, message and files.
+Run `aim history` in the folder of a jj repository. It shows all commits, and for the selected one its agents, message, files and the changes in them. A long title scrolls while it is selected.
 
 | Key | Action |
 | --- | --- |
 | `l` or `Enter` | Open the agent that made the commit. If several agents changed it, choose one. The last editor is first |
 | `j` / `k`, `g` / `G`, `Ctrl+d` / `Ctrl+u` | Move, as in `aim` |
+| `J` / `K`, `Ctrl+f` / `Ctrl+b` | Scroll the changes at the right, by a few lines or a page. The mouse wheel works too |
 | `s` or `/` | Search messages, authors, bookmarks, IDs of commits and titles of agents |
 | `y` | Copy the ID of the agent |
 | `q` | Quit |

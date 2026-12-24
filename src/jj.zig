@@ -149,3 +149,12 @@ pub fn files(ctx: Ctx, arena: Allocator, folder: []const u8, commit: Commit) ![]
         .failed => |why| why,
     };
 }
+
+/// The changes in the files, in the format of git.
+pub fn diff(ctx: Ctx, arena: Allocator, folder: []const u8, commit: Commit) ![]const u8 {
+    return switch (try run(ctx, arena, folder, &.{ "diff", "--git", "--revisions", commit.id })) {
+        .ok => |out| out,
+        // `files` already shows why.
+        .failed => "",
+    };
+}

@@ -18,8 +18,16 @@ const Key = vaxis.Key;
 const TextInput = vaxis.widgets.TextInput;
 const text = look.text;
 
-const Event = union(enum) { key_press: Key, mouse: vaxis.Mouse, winsize: vaxis.Winsize, tick };
+const Event = union(enum) { key_press: Key, mouse: vaxis.Mouse, winsize: vaxis.Winsize, tick, frame };
 const Loop = vaxis.Loop(Event);
+
+/// How fast a title that does not fit scrolls, by one character at a time.
+const frame_ms = 200;
+/// How many frames it stands still at its start, so that it can be read.
+const pause_frames = 6;
+const title_gap = "   ";
+/// Nobody reads more than this here, and it keeps scrolling fast.
+const max_diff_lines = 20_000;
 
 const Action = enum { open, search, copy_id, quit, confirm, cancel };
 const Target = union(enum) { action: Action, row: usize, editor: usize };
@@ -102,12 +110,19 @@ const App = struct {
     /// The commits that match the search.
     rows: []const usize = &.{},
 
-    /// The commit that `editors` and `files` belong to.
+    /// The commit that `editors`, `files` and `diff` belong to.
     detailed: ?usize = null,
     editors: []const Editor = &.{},
     files: []const u8 = "",
+    diff: []const Line = &.{},
     details_scroll: usize = 0,
-    details_lines: usize = 0,
+    details_height: usize = 1,
+
+    /// When the selected title started to scroll, and which commit it belongs to.
+    title_start_ms: i64 = 0,
+    title_of: ?usize = null,
+    /// Whether the selected title does not fit, so that it has to be drawn again and again.
+    title_scrolls: bool = false,
 
     selected: usize = 0,
     /// The selected change, to keep it selected after a reload.
@@ -173,13 +188,16 @@ const App = struct {
         try vx.setTitle(writer, "aim history");
         try vx.setMouseMode(writer, true);
 
-        var ticker = try ctx.io.concurrent(tick, .{ ctx.io, &loop });
+        var ticker = try ctx.io.concurrent(repeat, .{ ctx.io, &loop, .tick, 1000 });
         defer ticker.cancel(ctx.io);
+        var frames = try ctx.io.concurrent(repeat, .{ ctx.io, &loop, .frame, frame_ms });
+        defer frames.cancel(ctx.io);
 
         app.next = null;
         try app.reload();
         while (true) {
             var event = try loop.nextEvent();
+            var redraw = false;
             // Handle everything that is queued before drawing once.
             while (true) {
                 switch (event) {
@@ -187,10 +205,13 @@ const App = struct {
                     .tick => app.reload() catch |e| app.say("That did not work: {t}", .{e}),
                     .key_press => |key| try app.onKey(key),
                     .mouse => |m| if (m.type == .press) try app.onMouse(m),
+                    .frame => {},
                 }
+                redraw = redraw or event != .frame or app.title_scrolls;
                 if (app.next) |next| return next;
                 event = (try loop.tryEvent()) orelse break;
             }
+            if (!redraw) continue;
             if (app.copied.items.len > 0) {
                 try vx.copyToSystemClipboard(writer, null, .{ .text = app.copied.items });
                 app.copied.clearRetainingCapacity();
@@ -201,10 +222,10 @@ const App = struct {
         }
     }
 
-    fn tick(io: std.Io, loop: *Loop) void {
+    fn repeat(io: std.Io, loop: *Loop, event: Event, ms: i64) void {
         while (true) {
-            std.Io.sleep(io, .fromMilliseconds(1000), .awake) catch return;
-            _ = loop.tryPostEvent(.tick) catch return;
+            std.Io.sleep(io, .fromMilliseconds(ms), .awake) catch return;
+            _ = loop.tryPostEvent(event) catch return;
         }
     }
 
@@ -303,6 +324,7 @@ const App = struct {
         app.detailed = null;
         app.editors = &.{};
         app.files = "";
+        app.diff = &.{};
         app.details_scroll = 0;
         _ = app.details.reset(.retain_capacity);
         const commit = app.commits[i orelse return];
@@ -316,7 +338,64 @@ const App = struct {
         }
         app.editors = editors.items;
         app.files = try jj.files(app.ctx, arena, app.folder, commit);
+        app.diff = try diffLines(arena, try jj.diff(app.ctx, arena, app.folder, commit));
         app.detailed = i;
+    }
+
+    /// The changes of each file below its name, without the parts that only programs need.
+    fn diffLines(arena: std.mem.Allocator, diff: []const u8) ![]const Line {
+        const removed: vaxis.Style = .{ .fg = .{ .index = 1 } };
+        const added: vaxis.Style = .{ .fg = .{ .index = 2 } };
+        var lines: std.ArrayList(Line) = .empty;
+        // Between the name of a file and its first change.
+        var header = false;
+        var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, diff, "\n"), '\n');
+        while (it.next()) |raw| {
+            if (raw.len == 0) continue;
+            if (lines.items.len >= max_diff_lines) {
+                try lines.append(arena, .{ .text = "The rest is too long to show. Use `jj diff -r <commit>`.", .style = look.dim });
+                break;
+            }
+            const line = try plain(arena, raw);
+            if (std.mem.startsWith(u8, line, "diff --git ")) {
+                header = true;
+                const name = if (std.mem.lastIndexOf(u8, line, " b/")) |at| line[at + 3 ..] else line["diff --git ".len..];
+                try lines.append(arena, .{ .text = "" });
+                try lines.append(arena, .{ .text = name, .style = .{ .bold = true, .ul_style = .single } });
+            } else if (std.mem.startsWith(u8, line, "@@")) {
+                header = false;
+                try lines.append(arena, .{ .text = line, .style = .{ .fg = look.accent, .dim = true }, .whole = false });
+            } else if (header) {
+                // Such as `rename from a` or `Binary files a and b differ`.
+                for ([_][]const u8{ "index ", "--- ", "+++ " }) |skip| {
+                    if (std.mem.startsWith(u8, line, skip)) break;
+                } else try lines.append(arena, .{ .text = line, .style = look.dim, .whole = false });
+            } else try lines.append(arena, .{ .text = line, .whole = false, .style = switch (line[0]) {
+                '-' => removed,
+                '+' => added,
+                else => .{},
+            } });
+        }
+        return lines.items;
+    }
+
+    /// Text that keeps its indentation, unlike `util.clean`, but cannot confuse the terminal.
+    fn plain(arena: std.mem.Allocator, line: []const u8) ![]const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        const valid = std.unicode.utf8ValidateSlice(line);
+        for (line) |c| {
+            // A character is never cut in half.
+            if (out.items.len >= 2000 and (c < 0x80 or c >= 0xC0)) {
+                try out.appendSlice(arena, "…");
+                break;
+            }
+            if (c == '\t') {
+                try out.appendSlice(arena, "    ");
+            } else if (c >= ' ' and c != 0x7f) {
+                try out.append(arena, if (!valid and c >= 0x80) '?' else c);
+            }
+        }
+        return out.items;
     }
 
     // ---- input ----
@@ -375,6 +454,11 @@ const App = struct {
         if (key.matches('u', .{ .ctrl = true })) return app.select(app.selected -| half);
         if (key.matches('g', .{})) return app.select(0);
         if (key.matches('G', .{})) return app.select(app.rows.len -| 1);
+        // Capital letters move through the details at the right.
+        if (key.matches('J', .{})) app.details_scroll += 3;
+        if (key.matches('K', .{})) app.details_scroll -|= 3;
+        if (key.matches('f', .{ .ctrl = true })) app.details_scroll += app.details_height -| 2;
+        if (key.matches('b', .{ .ctrl = true })) app.details_scroll -|= app.details_height -| 2;
         if (enter or key.matches('l', .{}) or key.matches(Key.right, .{})) return app.act(.open);
         if (key.matches('s', .{}) or key.matches('/', .{})) return app.act(.search);
         if (key.matches('y', .{})) return app.act(.copy_id);
@@ -543,6 +627,7 @@ const App = struct {
             return;
         }
         try app.loadDetails();
+        app.title_scrolls = false;
         const top: u16 = if (app.search_open) 3 else 0;
         if (app.search_open) {
             const edge: vaxis.Style = if (app.searching) .{ .fg = look.accent } else look.dim;
@@ -554,7 +639,7 @@ const App = struct {
         }
 
         const body = win.height - top - 2;
-        app.split = std.math.clamp(win.width / 2, 30, 100);
+        app.split = std.math.clamp(win.width * 3 / 10, 24, 56);
         const list = win.child(.{ .y_off = top, .width = app.split, .height = body, .border = .{ .where = .all, .style = look.dim } });
         try app.drawList(list);
         const count = if (app.rows.len == app.commits.len)
@@ -579,7 +664,7 @@ const App = struct {
             .none => if (app.searching)
                 "type to filter   Enter keep matches   Esc clear   ↑↓ select"
             else
-                "j/k move   l or Enter open the agent   g/G top, bottom   ^d/^u half page   s search",
+                "j/k move   J/K or ^f/^b scroll the changes   l or Enter open the agent   g/G top, bottom   s search",
         };
         if (app.message.items.len > 0) {
             _ = text(win, win.height - 1, 1, app.message.items, .{ .fg = .{ .index = 3 } });
@@ -612,7 +697,8 @@ const App = struct {
             const age = try look.ageText(arena, now - c.time);
             _ = text(line, 0, 5 -| @as(u16, @intCast(age.len)), age, quiet);
             const subject = line.child(.{ .x_off = 6, .width = line.width -| (agent_width + 7) });
-            _ = text(subject, 0, 0, try util.clean(arena, c.subject(), 300), if (c.agents.len > 0 and !on) .{} else quiet);
+            const title = try util.clean(arena, c.subject(), 300);
+            _ = text(subject, 0, 0, if (on) try app.scrolled(subject, title, app.rows[i]) else title, if (c.agents.len > 0 and !on) .{} else quiet);
             if (c.agents.len == 0) continue;
 
             const who = line.child(.{ .x_off = @intCast(line.width - agent_width), .width = agent_width });
@@ -627,7 +713,36 @@ const App = struct {
         }
     }
 
-    const Line = struct { text: []const u8, style: vaxis.Style = .{}, icon: []const u8 = "", icon_style: vaxis.Style = .{} };
+    /// The part of the selected title to show now. One that does not fit moves to the left, and starts again.
+    fn scrolled(app: *App, win: vaxis.Window, title: []const u8, commit: usize) ![]const u8 {
+        const now = app.ctx.nowMs();
+        if (app.title_of != commit) {
+            app.title_of = commit;
+            app.title_start_ms = now;
+        }
+        app.title_scrolls = win.gwidth(title) > win.width;
+        if (!app.title_scrolls) return title;
+
+        // The title follows itself, so that the end runs into the start.
+        const twice = try std.mem.concat(app.frame.allocator(), u8, &.{ title, title_gap, title });
+        var length: usize = title_gap.len;
+        var count = vaxis.unicode.graphemeIterator(title);
+        while (count.next()) |_| length += 1;
+        const frame: usize = @intCast(@divTrunc(now - app.title_start_ms, frame_ms));
+        const skip = (frame % (length + pause_frames)) -| pause_frames;
+        var it = vaxis.unicode.graphemeIterator(twice);
+        for (0..skip) |_| _ = it.next();
+        return if (it.next()) |first| twice[first.start..] else title;
+    }
+
+    const Line = struct {
+        text: []const u8,
+        style: vaxis.Style = .{},
+        icon: []const u8 = "",
+        icon_style: vaxis.Style = .{},
+        /// Keep words whole where the text continues on the next line.
+        whole: bool = true,
+    };
 
     fn drawDetails(app: *App, win: vaxis.Window) !void {
         const c = app.commits[app.detailed orelse return];
@@ -674,14 +789,27 @@ const App = struct {
         var files = std.mem.tokenizeScalar(u8, app.files, '\n');
         while (files.next()) |file| try lines.append(arena, .{ .text = try util.clean(arena, file, 4000) });
 
-        app.details_scroll = @min(app.details_scroll, lines.items.len -| win.height);
+        const height = win.height;
+        app.details_height = @max(height, 1);
+        const total = lines.items.len + app.diff.len;
+        // Scroll until the last line is at the bottom. Long lines take several rows.
+        var last = total;
+        var below: usize = 0;
+        while (last > 0) : (last -= 1) {
+            const line = if (last > lines.items.len) app.diff[last - 1 - lines.items.len] else lines.items[last - 1];
+            below += win.gwidth(line.text) / @max(win.width -| 2, 1) + 1;
+            if (below > height) break;
+        }
+        app.details_scroll = @min(app.details_scroll, last);
+
         var row: u16 = 0;
-        for (lines.items[app.details_scroll..]) |line| {
-            if (row >= win.height) break;
+        for (app.details_scroll..total) |i| {
+            if (row >= height) break;
+            const line = if (i < lines.items.len) lines.items[i] else app.diff[i - lines.items.len];
             var x: u16 = 1;
             if (line.icon.len > 0) x = text(win, row, x, line.icon, line.icon_style) + 1;
             const area = win.child(.{ .x_off = x, .y_off = row, .width = win.width -| (x + 1) });
-            const end = area.print(&.{.{ .text = line.text, .style = line.style }}, .{ .wrap = .word });
+            const end = area.print(&.{.{ .text = line.text, .style = line.style }}, .{ .wrap = if (line.whole) .word else .grapheme });
             // After a line that exactly fills the width, it is already at the next one.
             row += if (end.col == 0 and end.row > 0) end.row else end.row + 1;
         }
