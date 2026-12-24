@@ -2,6 +2,7 @@
 const std = @import("std");
 const background = @import("background.zig");
 const db_mod = @import("db.zig");
+const guard = @import("guard.zig");
 const ticket = @import("ticket.zig");
 const tmux = @import("tmux.zig");
 const util = @import("util.zig");
@@ -145,6 +146,7 @@ const Event = enum {
     SessionStart,
     UserPromptSubmit,
     Notification,
+    PreToolUse,
     PostToolUse,
     PostToolUseFailure,
     Stop,
@@ -171,8 +173,11 @@ pub fn hook(ctx: Ctx, db: Db, name: []const u8) !void {
     const raw = try stdin.interface.allocRemaining(ctx.arena, .limited(64 << 20));
     const input = try std.json.parseFromSliceLeaky(std.json.Value, ctx.arena, raw, .{});
 
+    const subagent = string(input, "agent_id").len > 0;
+    if (event == .PreToolUse) return checkCommand(ctx, input, subagent);
     // Subagents share the session of the agent that started them.
-    if (string(input, "agent_id").len > 0) return;
+    if (subagent) return;
+    if (event == .SessionStart) nameInJj(ctx, string(input, "session_id")) catch {};
     // `claude -p` and SDK runs are scripts, not agents to come back to.
     if (std.mem.startsWith(u8, ctx.env.get("CLAUDE_CODE_ENTRYPOINT") orelse "", "sdk")) return;
 
@@ -238,8 +243,33 @@ pub fn hook(ctx: Ctx, db: Db, name: []const u8) !void {
             try db.exec("DELETE FROM agents WHERE id=?1 AND prompt='' AND registered=0", .{id});
             try db.setStatus(id, .ended, now);
         },
-        .PostToolUse, .PostToolUseFailure => unreachable,
+        .PreToolUse, .PostToolUse, .PostToolUseFailure => unreachable,
     }
+}
+
+/// Stops a shell command that would commit the work of others.
+fn checkCommand(ctx: Ctx, input: std.json.Value, subagent: bool) !void {
+    if (!std.mem.eql(u8, string(input, "tool_name"), "Bash")) return;
+    const tool_input = input.object.get("tool_input") orelse return;
+    const reason = try guard.objection(ctx, string(tool_input, "command"), string(input, "cwd"), subagent) orelse return;
+    const answer = .{ .hookSpecificOutput = .{
+        .hookEventName = "PreToolUse",
+        .permissionDecision = "deny",
+        .permissionDecisionReason = reason,
+    } };
+    try ctx.print("{s}\n", .{try std.json.Stringify.valueAlloc(ctx.arena, answer, .{})});
+}
+
+/// Makes jj record the session in each operation. The user's jj configuration also puts it in the commits.
+fn nameInJj(ctx: Ctx, id: []const u8) !void {
+    // Claude Code runs this file before each shell command of the session.
+    const path = ctx.env.get("CLAUDE_ENV_FILE") orelse return;
+    if (path.len == 0 or id.len == 0) return;
+    for (id) |c| if (!std.ascii.isAlphanumeric(c) and c != '-') return;
+    const file = try std.Io.Dir.cwd().createFile(ctx.io, path, .{ .truncate = false });
+    defer file.close(ctx.io);
+    const line = try std.fmt.allocPrint(ctx.arena, "export JJ_OP_USERNAME={s}\n", .{id});
+    try file.writePositionalAll(ctx.io, line, try file.length(ctx.io));
 }
 
 /// How many background tasks still run inside Claude Code itself, such as subagents.

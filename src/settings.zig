@@ -128,6 +128,7 @@ fn addOurs(ctx: Ctx, root: *Value, exe: []const u8) !void {
         var list: std.json.Array = .init(a);
         try list.append(.{ .object = cmd });
         var entry: std.json.ObjectMap = .empty;
+        if (std.mem.eql(u8, event, "PreToolUse")) try entry.put(a, "matcher", .{ .string = "Bash" });
         try entry.put(a, "hooks", .{ .array = list });
         const target = try child(a, hooks, event, .{ .array = .init(a) });
         if (target.* != .array) return error.UnexpectedSettings;

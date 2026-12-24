@@ -118,6 +118,58 @@ To open the agent of a card, run `aim scan`, or press `c` in `aim`, and hold the
 
 This also works for agents that `aim` does not know yet, such as those from before you installed its hooks. If Claude Code still has the conversation, `aim` adds it to the list and opens it. Otherwise it tells you that the agent does not exist.
 
+### Commits in jj repositories
+
+In a repository of [jj](https://jj-vcs.dev), each commit of an agent can name the agent that made it:
+
+```
+Fix login timeout
+
+Agent-Id: e4bb5b55-bf34-4526-a5cf-4a043b9b875f
+```
+
+`claude --resume <id>` continues that conversation. A commit that several agents changed has several IDs. Subagents use the ID of the agent that started them.
+
+The hooks give jj the ID, in `JJ_OP_USERNAME`, so `jj op log` shows it too. To get it into the commits, add this to your jj configuration (`jj config edit --user`). It needs jj 0.48 or newer:
+
+```toml
+# Commits only the hunks in the patch file $OWN_HUNKS and leaves the rest in the working copy.
+[merge-tools.own-hunks]
+program = "sh"
+edit-args = ["-c", '''
+set -e
+patch=$(realpath "$OWN_HUNKS")
+find "$2" -mindepth 1 -delete
+cp -a "$1/." "$2/"
+chmod -R u+w "$2"
+cd "$2"
+git apply --recount "$patch"
+''', "own-hunks", "$left", "$right"]
+
+# Only for agents.
+[[--scope]]
+--when.environments = ["JJ_OP_USERNAME"]
+
+[--scope.templates]
+commit_trailers = '"Agent-Id: " ++ config("operation.username").as_string() ++ "\n"'
+
+# Agents may change commits of other agents, but not yours (without an ID) or pushed ones.
+[--scope.revset-aliases]
+"immutable_heads()" = '''
+builtin_immutable_heads() | remote_bookmarks()
+| (~description(exact:"") ~ description(regex:"(?m)^Agent-Id: ") ~ root())
+'''
+```
+
+Agents in the same folder share its uncommitted changes. So that each one commits only its own, a hook stops these commands and tells the agent what to do instead:
+
+- `git commit`, which leaves out the ID
+- `jj commit`, `squash`, `split`, `absorb` and `describe` when they take all changes in the folder. Agents have to name their files. For a file that others changed too, they use `--tool own-hunks` with a patch of their own hunks
+- `--ignore-immutable`
+- Commits by subagents. The agent that started them commits
+
+This is a reminder for agents that forget, not a barrier. Repositories without jj are left alone, and so are git worktrees.
+
 ## Commands
 
 ```
