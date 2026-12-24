@@ -38,6 +38,11 @@ pub fn stop(ctx: Ctx) !bool {
     return false;
 }
 
+/// Not supported on macOS yet, so the server never starts at login.
+pub fn setStartAtLogin(_: Ctx, _: bool) !bool {
+    return true;
+}
+
 pub fn isRunning(ctx: Ctx) !bool {
     const job = try find(ctx) orelse return false;
     return job.pid != null;

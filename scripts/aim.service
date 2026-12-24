@@ -1,4 +1,4 @@
-# `make install` fills in the @...@ values. Without an [Install] section it cannot be set to start at login.
+# `make install` fills in the @...@ values.
 [Unit]
 Description=aim web server, which lets other devices show and control AI agents
 StartLimitIntervalSec=60
@@ -14,3 +14,7 @@ Restart=on-failure
 RestartSec=2
 # aim exits with these when it cannot start, such as with a port that is in use. Another try does not help.
 RestartPreventExitStatus=1 2
+
+[Install]
+# Start at login. `aim start` turns this on and `aim stop` turns it off.
+WantedBy=default.target

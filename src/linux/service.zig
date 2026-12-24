@@ -18,6 +18,11 @@ pub fn stop(ctx: Ctx) !bool {
     return systemctl(ctx, &.{ "stop", name }, .inherit);
 }
 
+/// Stays set after a reboot. Does not start or stop the server now.
+pub fn setStartAtLogin(ctx: Ctx, on: bool) !bool {
+    return systemctl(ctx, &.{ "--quiet", if (on) "enable" else "disable", name }, .inherit);
+}
+
 pub fn isRunning(ctx: Ctx) !bool {
     return systemctl(ctx, &.{ "--quiet", "is-active", name }, .ignore);
 }

@@ -211,8 +211,8 @@ aim history            Show the commits of the jj repository in this folder, and
 aim list               Print all agents
 aim groups             Print existing groups
 aim claude [...]       Start Claude Code in tmux. Takes the options of Claude Code
-aim start              Start the web server in the background
-aim stop               Stop it
+aim start              Start the web server in the background, and on Linux also at every login
+aim stop               Stop it, and no longer start it at login
 aim restart            Stop it and start it again
 aim status             Show whether it is running
 aim logs               Show its last messages
@@ -232,14 +232,14 @@ aim hooks uninstall    Remove them
 A web server lets other devices show and control the agents, for example a dashboard on a tablet. `make install` sets it up as a systemd user service, or on macOS as a launchd agent. It is off until you start it:
 
 ```sh
-aim start      # start the server in the background
-aim stop       # stop it
+aim start      # start the server in the background, and on Linux also at every login
+aim stop       # stop it, and no longer start it at login
 aim restart    # stop it and start it again
 aim status     # show whether it is running
 aim logs       # show its last messages. Add -f to follow them
 ```
 
-The server does not start at login. After a crash it starts again. It stops when you log out. Stopping it does not stop the agents.
+On Linux, the server starts at every login after `aim start`, until you run `aim stop`. `aim restart` does not change this. On macOS it does not start at login. After a crash it starts again. It stops when you log out. Stopping it does not stop the agents.
 
 The server looks for `claude` in the `PATH` of the shell where you ran `make install`. Run that again if `claude` moves to another folder.
 

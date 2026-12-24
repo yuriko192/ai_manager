@@ -11,8 +11,9 @@ pub const Command = enum { start, stop, restart, status, logs };
 /// `args` come after the command. Only `logs` uses them, as options for the program that shows them.
 pub fn run(ctx: Ctx, command: Command, args: []const [:0]const u8) !void {
     const ok = switch (command) {
-        .start => try start(ctx),
-        .stop => try stop(ctx),
+        .start => try start(ctx) and try service.setStartAtLogin(ctx, true),
+        .stop => try stop(ctx) and try service.setStartAtLogin(ctx, false),
+        // Does not change whether it starts at login.
         .restart => try stop(ctx) and try start(ctx),
         .status => {
             // The same exit code as systemctl.
