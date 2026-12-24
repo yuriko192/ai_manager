@@ -6,6 +6,8 @@ const db_mod = @import("db.zig");
 const folders = @import("folders.zig");
 const Regex = @import("regex.zig").Regex;
 const lifecycle = @import("lifecycle.zig");
+const look = @import("look.zig");
+const open = @import("open.zig");
 const camera = @import("platform.zig").camera;
 const settings = @import("settings.zig");
 const tmux = @import("tmux.zig");
@@ -59,18 +61,14 @@ const Dialog = enum { none, stop, remove, fork, regroup, new, scan };
 /// Why the screen was closed.
 const Next = union(enum) { quit, attach: []const u8 };
 
-/// The TUI runs in a popup over an agent, and closes once another one is chosen.
-pub const Pick = struct {
-    /// The tmux client that shows the popup.
-    client: []const u8,
-    /// The session of the agent below it.
-    session: []const u8,
-};
-
-const accent: vaxis.Color = .{ .index = tmux.accent };
-const selected_style: vaxis.Style = .{ .fg = accent, .bold = true, .reverse = true };
-const dim: vaxis.Style = .{ .dim = true };
-const double_click_ms = 400;
+const accent = look.accent;
+const selected_style = look.selected;
+const dim = look.dim;
+const text = look.text;
+const statusIcon = look.statusIcon;
+const statusStyle = look.statusStyle;
+const ageText = look.ageText;
+const double_click_ms = look.double_click_ms;
 const scan_timeout_s = 30;
 const resume_command = "claude --resume ";
 /// Nerd Font icons. Ghostty has them built in; other terminals need such a font.
@@ -103,7 +101,7 @@ pub fn printList(ctx: Ctx, db: Db) !void {
 }
 
 pub const Options = struct {
-    pick: ?Pick = null,
+    pick: ?open.Pick = null,
     /// Start by scanning a QR code.
     scan: bool = false,
 };
@@ -141,9 +139,7 @@ pub fn run(ctx: Ctx, db: Db, options: Options) !void {
             .quit => return,
             .attach => |target| {
                 defer ctx.gpa.free(target);
-                var child = try std.process.spawn(ctx.io, .{ .argv = &.{ "tmux", "attach-session", "-t", target } });
-                const term = try child.wait(ctx.io);
-                if (!term.success()) app.say("tmux could not open this agent.", .{});
+                if (!try open.attach(ctx, target)) app.say("tmux could not open this agent.", .{});
             },
         }
     }
@@ -152,7 +148,7 @@ pub fn run(ctx: Ctx, db: Db, options: Options) !void {
 const App = struct {
     ctx: Ctx,
     db: Db,
-    pick: ?Pick,
+    pick: ?open.Pick,
 
     /// Holds agents and rows until the next reload.
     data: std.heap.ArenaAllocator,
@@ -927,8 +923,7 @@ const App = struct {
     fn copyId(app: *App) !void {
         const a = app.current() orelse return app.say("Select an agent first.", .{});
         if (app.ctx.env.get("TMUX") != null) {
-            // By default, tmux ignores programs that set the clipboard themselves.
-            const r = try tmux.run(app.ctx, app.data.allocator(), &.{ "set-buffer", "-w", "--", a.id });
+            const r = try tmux.copy(app.ctx, app.data.allocator(), a.id);
             if (!r.ok) return app.say("tmux: {s}", .{r.err});
         } else {
             app.copied.clearRetainingCapacity();
@@ -986,13 +981,7 @@ const App = struct {
     fn sessionId(code: []const u8) ?[36]u8 {
         var s = std.mem.trim(u8, code, " \t\r\n");
         if (std.mem.startsWith(u8, s, resume_command)) s = std.mem.trim(u8, s[resume_command.len..], " ");
-        if (s.len != 36) return null;
-        for (s, 0..) |c, i| switch (i) {
-            8, 13, 18, 23 => if (c != '-') return null,
-            else => if (!std.ascii.isHex(c)) return null,
-        };
-        var id: [36]u8 = undefined;
-        return std.ascii.lowerString(&id, s)[0..36].*;
+        return util.sessionId(s);
     }
 
     fn interrupts(app: *App, a: Agent) !bool {
@@ -1042,38 +1031,20 @@ const App = struct {
         try app.enter(try std.fmt.allocPrint(arena, "={s}:", .{started.session}), started.session);
     }
 
-    /// Shows an agent: attaches to it, or switches to it if aim runs in tmux.
+    /// Shows the selected agent: attaches to it, or switches to it if aim runs in tmux.
     /// `session` is empty when aim did not create the session.
     fn enter(app: *App, target: []const u8, session: []const u8) !void {
-        const ctx = app.ctx;
-        const arena = app.data.allocator();
-        const inside = ctx.env.get("TMUX") != null;
-        if (session.len > 0) {
-            if (try app.db.get(arena, app.selected_key.items)) |a| try tmux.show(ctx, arena, session, a.shown());
-            // The keys may be those of an older version of aim.
-            try tmux.applyKeys(ctx, arena);
-            // Tells the Back button where to go.
-            const name = try std.fmt.allocPrint(arena, "={s}:", .{session});
-            if (inside) {
-                const here = try tmux.run(ctx, arena, if (app.pick) |p|
-                    // The popup closes, so go where the agent below it goes.
-                    &.{ "display-message", "-p", "-t", try std.fmt.allocPrint(arena, "={s}:", .{p.session}), "#{@aim_return}" }
-                else
-                    &.{ "display-message", "-p", "#{session_name}" });
-                _ = try tmux.run(ctx, arena, &.{ "set-option", "-t", name, "@aim_return", std.mem.trim(u8, here.out, "\n") });
-            } else _ = try tmux.run(ctx, arena, &.{ "set-option", "-u", "-t", name, "@aim_return" });
-        }
-        if (!inside) {
-            app.next = .{ .attach = try ctx.gpa.dupe(u8, target) };
-            return;
-        }
-        const r = try tmux.run(ctx, arena, if (app.pick) |p|
-            &.{ "switch-client", "-c", p.client, "-t", target }
-        else
-            &.{ "switch-client", "-t", target });
-        if (!r.ok) app.say("tmux: {s}", .{r.err}) else if (app.pick != null) {
-            app.next = .quit;
-            return;
+        const id = app.selected_key.items;
+        switch (try open.show(app.ctx, app.data.allocator(), app.db, id, target, session, app.pick)) {
+            .attach => |t| {
+                app.next = .{ .attach = try app.ctx.gpa.dupe(u8, t) };
+                return;
+            },
+            .switched => if (app.pick != null) {
+                app.next = .quit;
+                return;
+            },
+            .failed => |why| app.say("tmux: {s}", .{why}),
         }
         try app.reload();
         try app.select(app.selected);
@@ -1089,11 +1060,6 @@ const App = struct {
             .h = win.height,
             .target = target,
         });
-    }
-
-    fn text(win: vaxis.Window, row: u16, col: u16, s: []const u8, style: vaxis.Style) u16 {
-        if (row >= win.height) return col;
-        return win.print(&.{.{ .text = s, .style = style }}, .{ .row_offset = row, .col_offset = col, .wrap = .none }).col;
     }
 
     fn draw(app: *App, win: vaxis.Window) !void {
@@ -1221,32 +1187,6 @@ const App = struct {
                 },
             }
         }
-    }
-
-    fn statusIcon(s: db_mod.Status) []const u8 {
-        return switch (s) {
-            .starting, .working => "●",
-            .needs_input => "◆",
-            .idle => "○",
-            .ended => "·",
-        };
-    }
-
-    /// Only agents that work or wait have a colour of their own.
-    fn statusStyle(s: db_mod.Status) vaxis.Style {
-        return switch (s) {
-            .starting, .working => .{ .fg = .{ .index = 2 } },
-            .needs_input => .{ .fg = .{ .index = 3 }, .bold = true },
-            .idle => .{},
-            .ended => dim,
-        };
-    }
-
-    fn ageText(arena: std.mem.Allocator, secs: i64) ![]const u8 {
-        if (secs < 60) return "now";
-        if (secs < 3600) return std.fmt.allocPrint(arena, "{d}m", .{@divTrunc(secs, 60)});
-        if (secs < 86400) return std.fmt.allocPrint(arena, "{d}h", .{@divTrunc(secs, 3600)});
-        return std.fmt.allocPrint(arena, "{d}d", .{@divTrunc(secs, 86400)});
     }
 
     fn drawDetails(app: *App, win: vaxis.Window) !void {

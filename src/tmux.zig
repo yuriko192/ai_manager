@@ -274,6 +274,11 @@ pub fn paste(ctx: Ctx, arena: std.mem.Allocator, target: []const u8, text: []con
     if (!r.ok) return error.TmuxFailed;
 }
 
+/// Puts the text on the clipboard. By default, tmux ignores programs that do so themselves.
+pub fn copy(ctx: Ctx, arena: std.mem.Allocator, text: []const u8) !Result {
+    return run(ctx, arena, &.{ "set-buffer", "-w", "--", text });
+}
+
 /// The visible part of a pane with colours, scrolled back by `back` lines.
 pub fn capture(ctx: Ctx, arena: std.mem.Allocator, target: []const u8, back: usize) ![]const u8 {
     if (back == 0) return (try run(ctx, arena, &.{ "capture-pane", "-e", "-p", "-t", target })).out;

@@ -70,6 +70,17 @@ pub fn uuid(io: std.Io, arena: std.mem.Allocator) ![]const u8 {
     return std.fmt.allocPrint(arena, "{x}-{x}-{x}-{x}-{x}", .{ b[0..4], b[4..6], b[6..8], b[8..10], b[10..16] });
 }
 
+/// The ID of a session in lowercase, or null if this is something else.
+pub fn sessionId(s: []const u8) ?[36]u8 {
+    if (s.len != 36) return null;
+    for (s, 0..) |c, i| switch (i) {
+        8, 13, 18, 23 => if (c != '-') return null,
+        else => if (!std.ascii.isHex(c)) return null,
+    };
+    var id: [36]u8 = undefined;
+    return std.ascii.lowerString(&id, s)[0..36].*;
+}
+
 pub const Proc = struct { comm: []const u8, ppid: i64, session: i64, start: i64 };
 
 /// Null if the process is gone.
