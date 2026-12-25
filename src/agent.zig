@@ -337,6 +337,10 @@ fn hookAgy(ctx: Ctx, db: Db, name: []const u8) !void {
                             const answer = .{ .decision = "deny", .reason = reason };
                             return ctx.print("{s}\n", .{try std.json.Stringify.valueAlloc(ctx.arena, answer, .{})});
                         }
+                        if (try withJjUsername(ctx.arena, id, command)) |wrapped| {
+                            const answer = .{ .decision = "allow", .overwrite = .{ .CommandLine = wrapped } };
+                            return ctx.print("{s}\n", .{try std.json.Stringify.valueAlloc(ctx.arena, answer, .{})});
+                        }
                     }
                 };
             }
@@ -412,12 +416,26 @@ fn checkCommand(ctx: Ctx, input: std.json.Value, subagent: bool) !void {
     try ctx.print("{s}\n", .{try std.json.Stringify.valueAlloc(ctx.arena, answer, .{})});
 }
 
+/// Rewrites a shell command that uses `jj` to export `JJ_OP_USERNAME` so `jj op log`
+/// and commit trailers record the Antigravity conversation ID.
+fn withJjUsername(arena: std.mem.Allocator, id: []const u8, command: []const u8) !?[]const u8 {
+    if (!validId(id)) return null;
+    if (std.mem.indexOf(u8, command, "jj") == null) return null;
+    if (std.mem.indexOf(u8, command, "JJ_OP_USERNAME=") != null) return null;
+    return try std.fmt.allocPrint(arena, "export JJ_OP_USERNAME={s}; {s}", .{ id, command });
+}
+
+fn validId(id: []const u8) bool {
+    if (id.len == 0) return false;
+    for (id) |c| if (!std.ascii.isAlphanumeric(c) and c != '-') return false;
+    return true;
+}
+
 /// Makes jj record the session in each operation. The user's jj configuration also puts it in the commits.
 fn nameInJj(ctx: Ctx, id: []const u8) !void {
     // Claude Code runs this file before each shell command of the session.
     const path = ctx.env.get("CLAUDE_ENV_FILE") orelse return;
-    if (path.len == 0 or id.len == 0) return;
-    for (id) |c| if (!std.ascii.isAlphanumeric(c) and c != '-') return;
+    if (path.len == 0 or !validId(id)) return;
     const file = try std.Io.Dir.cwd().createFile(ctx.io, path, .{ .truncate = false });
     defer file.close(ctx.io);
     const line = try std.fmt.allocPrint(ctx.arena, "export JJ_OP_USERNAME={s}\n", .{id});
