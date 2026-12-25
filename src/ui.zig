@@ -360,7 +360,8 @@ const App = struct {
         var groups: std.ArrayList(Group) = .empty;
         app.active_count = 0;
         app.inactive_count = 0;
-        for (app.agents, 0..) |a, i| {
+        for (try order(arena, app.agents)) |i| {
+            const a = app.agents[i];
             if (!matches(a, query)) continue;
             const ended = a.status == .ended;
             if (ended) app.inactive_count += 1 else app.active_count += 1;
@@ -372,12 +373,9 @@ const App = struct {
                 try groups.append(arena, .{ .name = name, .members = .empty, .live = 0, .waiting = 0 });
                 break :blk &groups.items[groups.items.len - 1];
             };
-            // Agents that still run come first.
-            if (!ended) {
-                try g.members.insert(arena, g.live, i);
-                g.live += 1;
-                if (a.status == .needs_input) g.waiting += 1;
-            } else try g.members.append(arena, i);
+            try g.members.append(arena, i);
+            if (!ended) g.live += 1;
+            if (a.status == .needs_input) g.waiting += 1;
         }
         var rows: std.ArrayList(Row) = .empty;
         for (groups.items, 0..) |g, gi| {
@@ -399,6 +397,23 @@ const App = struct {
         const fallback = if (app.selected_key.items.len == 0 or query.len > 0) 1 else app.selected;
         app.selected = @min(fallback, app.rows.len -| 1);
         try app.rememberSelection();
+    }
+
+    /// The order in which to show the agents, as indexes. Groups follow the order of their first agent.
+    /// Active agents come first and keep their order, so that rows do not jump while they work.
+    /// Those that have ended follow, the last active one first.
+    fn order(arena: std.mem.Allocator, agents: []const Agent) ![]usize {
+        const out = try arena.alloc(usize, agents.len);
+        for (out, 0..) |*o, i| o.* = i;
+        std.mem.sort(usize, out, agents, struct {
+            fn lessThan(all: []const Agent, a: usize, b: usize) bool {
+                const a_ended = all[a].status == .ended;
+                const b_ended = all[b].status == .ended;
+                if (a_ended != b_ended) return b_ended;
+                return a_ended and all[a].updated > all[b].updated;
+            }
+        }.lessThan);
+        return out;
     }
 
     fn groupName(a: Agent) []const u8 {

@@ -62,7 +62,7 @@ Run `aim`.
 | `Ctrl+x` | Stop all idle agents with nothing running in the background, without a question. Includes agents hidden by the search or a folded group |
 | `q` | Quit. Agents keep running |
 
-`aim` starts with the list of active agents. Those that have ended are inactive and have a list of their own: press `]` or click **Inactive** above the list. **All** shows both. Open one to resume its conversation, which makes it active again. An idle agent still runs, so it stays active. While you search, the numbers above the list show how many active and inactive agents match.
+`aim` starts with the list of active agents. Those that have ended are inactive and have a list of their own: press `]` or click **Inactive** above the list. **All** shows both. Inactive agents and their groups are ordered by when they were last active. In **All**, the active agents of a group come first, and groups with active agents come before the others. Open an inactive agent to resume its conversation, which makes it active again. An idle agent still runs, so it stays active. While you search, the numbers above the list show how many active and inactive agents match.
 
 When you start a new agent, press `/` in the list of folders to search it as in Neovim. The pattern is a regular expression, and ignores case unless it has a capital letter. `Enter` keeps the match and `Esc` goes back to where you were. Then `n` and `N` go to the next and previous match. `Ctrl+y` starts the agent in the highlighted folder, even while you type a pattern. `Enter` does the same when you are not typing one, and `Esc` closes the dialog.
 
