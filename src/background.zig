@@ -4,7 +4,7 @@
 //! The files read here are not a documented interface. When one is missing or looks
 //! different, the session is treated as a normal one.
 const std = @import("std");
-const claude = @import("claude.zig");
+const program = @import("program.zig");
 const util = @import("util.zig");
 const Ctx = util.Ctx;
 const Allocator = std.mem.Allocator;
@@ -77,8 +77,8 @@ pub fn exists(ctx: Ctx, arena: Allocator, job: []const u8) !bool {
 
 /// Returns whether it worked. Claude Code's daemon may start a job again that is only killed.
 pub fn stop(ctx: Ctx, arena: Allocator, job: []const u8) !bool {
-    const program = try claude.find(ctx, arena) orelse return false;
-    const r = try std.process.run(arena, ctx.io, .{ .argv = &.{ program, "stop", job } });
+    const bin = try program.find(ctx, arena, .claude) orelse return false;
+    const r = try std.process.run(arena, ctx.io, .{ .argv = &.{ bin, "stop", job } });
     return r.term.success();
 }
 

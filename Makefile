@@ -2,6 +2,7 @@ PREFIX ?= $(HOME)/.local
 HOST ?= 0.0.0.0
 PORT ?= 6969
 CLAUDE_DIR ?= $(if $(CLAUDE_CONFIG_DIR),$(CLAUDE_CONFIG_DIR),$(HOME)/.claude)
+AGY_CONFIG_DIR ?= $(HOME)/.gemini/config
 OS := $(shell uname)
 PLIST = $(DESTDIR)$(HOME)/Library/Application Support/aim/aim.plist
 
@@ -49,3 +50,5 @@ install-service-Darwin: install-bin
 skills:
 	mkdir -p "$(CLAUDE_DIR)/skills/aim"
 	install -m 644 skills/aim/SKILL.md "$(CLAUDE_DIR)/skills/aim/SKILL.md"
+	mkdir -p "$(AGY_CONFIG_DIR)/skills/aim"
+	install -m 644 skills/aim/SKILL.md "$(AGY_CONFIG_DIR)/skills/aim/SKILL.md"

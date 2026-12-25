@@ -41,7 +41,7 @@ aim register --ticket PROJ-123 --title "Fix login timeout" --summary "Reproducin
 - Use the real key, and a title based on the summary of the issue. Do not put the key in the title.
 - If the user has `tprint`, this also prints a card for the ticket, once. Do not wait for it or check the printer.
 - At milestones (cause found, fix in place, PR opened) and when you finish, register again with the same `--ticket` and `--title`, and a new `--summary`.
-- Only when the user asks for the card again, run `tprint task --key PROJ-123 --summary "Fix login timeout" --agent Claude --force`.
+- Only when the user asks for the card again, run `tprint task --key PROJ-123 --summary "Fix login timeout" --agent <Claude|Antigravity> --force`.
 - Only reading, summarizing or commenting on an issue is not working on it.
 
 ## Printing a card without a Jira ticket
@@ -49,14 +49,14 @@ aim register --ticket PROJ-123 --title "Fix login timeout" --summary "Reproducin
 Registering with `--group` prints nothing. Only when the user asks for a card, run:
 
 ```
-tprint task --project "<group>" --summary "<title>" --note "<one or two sentences>" --agent Claude
+tprint task --project "<group>" --summary "<title>" --note "<one or two sentences>" --agent <Claude|Antigravity>
 ```
 
 - This creates a personal project with a key such as `PSNL-1` and prints its card. Tell the user the key.
 - Use the group and title that you registered with. The note describes the task.
 - A new title creates a new project. The same group and title print only once, unless you add `--force`.
 - `PSNL` keys are not Jira issues. Never pass them to `--ticket`. Run `tprint project show PSNL-1` to see what one is about.
-- Only when the user asks for an existing card again, run `tprint task --key PSNL-1 --agent Claude --force`.
+- Only when the user asks for an existing card again, run `tprint task --key PSNL-1 --agent <Claude|Antigravity> --force`.
 - Only when the user says that it is finished, run `tprint project move PSNL-1 done`.
 
 Leave secrets, tokens and customer data out of all fields.

@@ -1,4 +1,4 @@
-//! Finds conversations of Claude Code that never reported to aim, for example from before its hooks were installed.
+//! Finds conversations of Claude Code and Antigravity that never reported to aim, for example from before hooks were installed.
 //!
 //! The files read here are not a documented interface. When they look different, the conversation counts as missing.
 const std = @import("std");
@@ -11,6 +11,7 @@ const Db = db_mod.Db;
 const part_size = 64 << 10;
 
 const Conversation = struct {
+    kind: db_mod.Kind = .claude,
     /// Where it must be resumed.
     folder: []const u8,
     title: []const u8,
@@ -22,9 +23,10 @@ const Conversation = struct {
 /// becomes part of a path.
 pub fn import(ctx: Ctx, arena: Allocator, db: Db, id: []const u8) !bool {
     const c = try find(ctx, arena, id) orelse return false;
-    try db.ensure(id, c.folder, c.updated);
+    try db.ensure(id, c.folder, c.kind, c.updated);
     try db.exec("UPDATE agents SET title=?2, prompt=?3, status='ended' WHERE id=?1", .{ id, c.title, c.prompt });
 
+    if (c.kind != .claude) return true;
     const run = try running(ctx, arena, id) orelse return true;
     const start = (util.proc(ctx, arena, run.pid) orelse return true).start;
     try db.exec("UPDATE agents SET pid=?2, pid_start=?3, status='idle' WHERE id=?1", .{ id, run.pid, start });
@@ -34,6 +36,10 @@ pub fn import(ctx: Ctx, arena: Allocator, db: Db, id: []const u8) !bool {
 
 /// Null if it is not on this computer.
 pub fn find(ctx: Ctx, arena: Allocator, id: []const u8) !?Conversation {
+    return try findClaude(ctx, arena, id) orelse try findAgy(ctx, arena, id);
+}
+
+fn findClaude(ctx: Ctx, arena: Allocator, id: []const u8) !?Conversation {
     const root = try std.fs.path.join(arena, &.{ try ctx.claudeDir(arena), "projects" });
     var projects = std.Io.Dir.cwd().openDir(ctx.io, root, .{ .iterate = true }) catch return null;
     defer projects.close(ctx.io);
@@ -45,6 +51,52 @@ pub fn find(ctx: Ctx, arena: Allocator, id: []const u8) !?Conversation {
         if (try parse(ctx, arena, file, project.name)) |c| return c;
     }
     return null;
+}
+
+fn findAgy(ctx: Ctx, arena: Allocator, id: []const u8) !?Conversation {
+    const cli_dir = ctx.agyCliDir(arena) catch return null;
+    const path = try std.fs.path.join(arena, &.{
+        cli_dir,
+        "brain",
+        id,
+        ".system_generated",
+        "logs",
+        "transcript.jsonl",
+    });
+    var file = std.Io.Dir.cwd().openFile(ctx.io, path, .{}) catch return null;
+    defer file.close(ctx.io);
+    const stat = try file.stat(ctx.io);
+    const buf = try arena.alloc(u8, part_size);
+    const part = buf[0..try file.readPositionalAll(ctx.io, buf, 0)];
+    var prompt: []const u8 = "";
+    var lines = std.mem.splitScalar(u8, part, '\n');
+    while (lines.next()) |line| {
+        const Line = struct { type: ?[]const u8 = null, content: ?[]const u8 = null };
+        const l = std.json.parseFromSliceLeaky(Line, arena, line, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch continue;
+        if (l.type) |t| if (std.mem.eql(u8, t, "USER_INPUT")) {
+            if (l.content) |content| if (content.len > 0) {
+                prompt = extractUserRequest(content);
+                break;
+            };
+        };
+    }
+    const folder = std.process.currentPathAlloc(ctx.io, arena) catch (ctx.home() catch return null);
+    return .{
+        .kind = .agy,
+        .folder = folder,
+        .title = try util.clean(arena, prompt, 120),
+        .prompt = try util.clean(arena, prompt, 2000),
+        .updated = stat.mtime.toSeconds(),
+    };
+}
+
+fn extractUserRequest(content: []const u8) []const u8 {
+    const open = "<USER_REQUEST>";
+    const close = "</USER_REQUEST>";
+    const start = std.mem.indexOf(u8, content, open) orelse return content;
+    const body = content[start + open.len ..];
+    const end = std.mem.indexOf(u8, body, close) orelse return body;
+    return body[0..end];
 }
 
 /// Reads only the start and the end, because a conversation can be very long.

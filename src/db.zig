@@ -47,6 +47,38 @@ pub const Status = enum {
     }
 };
 
+pub const Kind = enum {
+    claude,
+    agy,
+
+    pub fn label(k: Kind) []const u8 {
+        return switch (k) {
+            .claude => "Claude Code",
+            .agy => "Antigravity",
+        };
+    }
+
+    pub fn shortLabel(k: Kind) []const u8 {
+        return switch (k) {
+            .claude => "Claude",
+            .agy => "Antigravity",
+        };
+    }
+
+    pub fn program(k: Kind) []const u8 {
+        return switch (k) {
+            .claude => "claude",
+            .agy => "agy",
+        };
+    }
+
+    pub fn parse(s: []const u8) ?Kind {
+        if (std.ascii.eqlIgnoreCase(s, "claude") or std.ascii.eqlIgnoreCase(s, "claude code")) return .claude;
+        if (std.ascii.eqlIgnoreCase(s, "agy") or std.ascii.eqlIgnoreCase(s, "antigravity")) return .agy;
+        return null;
+    }
+};
+
 pub const Agent = struct {
     id: []const u8,
     cwd: []const u8,
@@ -68,6 +100,7 @@ pub const Agent = struct {
     updated: i64,
     /// Subagents and other tasks without a process of their own that still ran when the agent became idle.
     tasks: i64,
+    kind: Kind = .claude,
 
     pub fn displayTitle(a: Agent) []const u8 {
         return if (a.title.len > 0) a.title else "New agent";
@@ -85,7 +118,7 @@ pub const Agent = struct {
     }
 };
 
-const columns = "id,cwd,title,grp,summary,prompt,status,registered,tmux,pane,pid,pid_start,created,updated,job,tasks";
+const columns = "id,cwd,title,grp,summary,prompt,status,registered,tmux,pane,pid,pid_start,created,updated,job,tasks,kind";
 
 pub const Db = struct {
     handle: *Sqlite,
@@ -116,7 +149,8 @@ pub const Db = struct {
             \\  created INTEGER NOT NULL DEFAULT 0,
             \\  updated INTEGER NOT NULL DEFAULT 0,
             \\  job TEXT NOT NULL DEFAULT '',
-            \\  tasks INTEGER NOT NULL DEFAULT 0
+            \\  tasks INTEGER NOT NULL DEFAULT 0,
+            \\  kind TEXT NOT NULL DEFAULT 'claude'
             \\);
             \\CREATE TABLE IF NOT EXISTS continued(
             \\  id TEXT PRIMARY KEY,
@@ -141,6 +175,7 @@ pub const Db = struct {
         // For databases from before these columns. Fails when they are already there.
         _ = sqlite3_exec(h, "ALTER TABLE agents ADD COLUMN job TEXT NOT NULL DEFAULT ''", null, null, null);
         _ = sqlite3_exec(h, "ALTER TABLE agents ADD COLUMN tasks INTEGER NOT NULL DEFAULT 0", null, null, null);
+        _ = sqlite3_exec(h, "ALTER TABLE agents ADD COLUMN kind TEXT NOT NULL DEFAULT 'claude'", null, null, null);
         return .{ .handle = h };
     }
 
@@ -206,6 +241,7 @@ pub const Db = struct {
                 .updated = sqlite3_column_int64(s, 13),
                 .job = try text(arena, s, 14),
                 .tasks = sqlite3_column_int64(s, 15),
+                .kind = std.meta.stringToEnum(Kind, try text(arena, s, 16)) orelse .claude,
             });
         }
         return out.items;
@@ -223,8 +259,13 @@ pub const Db = struct {
 
     /// Creates the row if it is missing. The directory is only set once, because
     /// a session can only be resumed from the directory it started in.
-    pub fn ensure(db: Db, id: []const u8, cwd: []const u8, now: i64) !void {
-        try db.exec("INSERT OR IGNORE INTO agents(id,cwd,created,updated) VALUES(?1,?2,?3,?3)", .{ id, cwd, now });
+    pub fn ensure(db: Db, id: []const u8, cwd: []const u8, kind: Kind, now: i64) !void {
+        try db.exec("INSERT OR IGNORE INTO agents(id,cwd,kind,created,updated) VALUES(?1,?2,?3,?4,?4)", .{ id, cwd, @tagName(kind), now });
+    }
+
+    pub fn byPid(db: Db, arena: std.mem.Allocator, pid: i64, pid_start: i64) !?Agent {
+        const rows = try db.query(arena, "WHERE pid=?1 AND pid_start=?2 AND status<>'ended' ORDER BY updated DESC LIMIT 1", .{ pid, pid_start });
+        return if (rows.len == 0) null else rows[0];
     }
 
     pub fn setStatus(db: Db, id: []const u8, status: Status, now: i64) !void {

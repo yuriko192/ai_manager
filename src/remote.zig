@@ -141,12 +141,15 @@ fn sendText(ctx: Ctx, arena: Allocator, target: []const u8, text: []const u8) !v
     try tmux.paste(ctx, arena, target, text);
 
     const start = beginning(try squeeze(arena, text));
-    // Claude Code shows this instead of a long text.
+    // Claude Code and Gemini-based CLIs show placeholders instead of long pasted text.
     const placeholder = "[Pastedtext#";
+    const alt_placeholder = "[PastedText";
     for (0..30) |_| {
         try ctx.io.sleep(.fromMilliseconds(50), .awake);
         const now = try visible(ctx, arena, target);
-        if (count(now, start) > count(before, start) or count(now, placeholder) > count(before, placeholder))
+        if (count(now, start) > count(before, start) or
+            count(now, placeholder) > count(before, placeholder) or
+            count(now, alt_placeholder) > count(before, alt_placeholder))
             return sendKey(ctx, arena, target, .enter);
     }
     return error.NotAccepted;

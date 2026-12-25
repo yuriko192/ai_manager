@@ -1,14 +1,15 @@
 const std = @import("std");
 const agent = @import("agent.zig");
-const claude = @import("claude.zig");
 const daemon = @import("daemon.zig");
 const history = @import("history.zig");
 const pair = @import("pair.zig");
+const program = @import("program.zig");
 const serve = @import("serve.zig");
 const settings = @import("settings.zig");
 const util = @import("util.zig");
 const ui = @import("ui.zig");
 const Db = @import("db.zig").Db;
+const Kind = @import("db.zig").Kind;
 
 pub const std_options: std.Options = .{ .log_level = .err };
 
@@ -23,6 +24,8 @@ const help =
     \\
     \\  aim claude [...]       Start Claude Code so that aim and other devices can control it.
     \\                         Takes the options of Claude Code
+    \\  aim agy [...]          Start Antigravity CLI so that aim and other devices can control it.
+    \\                         Takes the options of agy
     \\
     \\  aim start              Let other devices control the agents: start the web server in the background.
     \\                         It then also starts at every login, until aim stop
@@ -41,9 +44,12 @@ const help =
     \\                         Used by agents to say what they are working on. A Jira ticket becomes the
     \\                         group, and tprint prints its card if it is installed. Without a ticket,
     \\                         nothing is printed
-    \\  aim hooks install      Add hooks to Claude Code's settings (shows the changes first)
-    \\  aim hooks uninstall    Remove them
-    \\  aim hook <event>       Used by the hooks
+    \\  aim hooks install [claude|agy] [--yes]
+    \\                         Add hooks to Claude Code and/or Antigravity (shows changes first)
+    \\  aim hooks uninstall [claude|agy] [--yes]
+    \\                         Remove them
+    \\  aim hook [claude|agy] <event>
+    \\                         Used by the hooks
     \\  aim pick <client> <session>
     \\                         Used by the button for all agents in the tmux status bar
     \\
@@ -81,7 +87,9 @@ pub fn main(init: std.process.Init) !void {
     } else if (std.mem.eql(u8, cmd, "serve")) {
         try serve.run(ctx, args[2..]);
     } else if (std.mem.eql(u8, cmd, "claude")) {
-        try claude.run(ctx, args[2..]);
+        try program.run(ctx, .claude, args[2..]);
+    } else if (std.mem.eql(u8, cmd, "agy")) {
+        try program.run(ctx, .agy, args[2..]);
     } else if (std.mem.eql(u8, cmd, "pair")) {
         try pair.run(ctx, db, args[2..]);
     } else if (std.mem.eql(u8, cmd, "devices")) {
@@ -90,10 +98,24 @@ pub fn main(init: std.process.Init) !void {
         try pair.unpair(ctx, db, args[2..]);
     } else if (std.meta.stringToEnum(daemon.Command, cmd)) |command| {
         try daemon.run(ctx, command, args[2..]);
-    } else if (std.mem.eql(u8, cmd, "hooks") and std.mem.eql(u8, sub, "install")) {
-        try settings.change(ctx, true, args.len > 3 and std.mem.eql(u8, args[3], "--yes"));
-    } else if (std.mem.eql(u8, cmd, "hooks") and std.mem.eql(u8, sub, "uninstall")) {
-        try settings.change(ctx, false, args.len > 3 and std.mem.eql(u8, args[3], "--yes"));
+    } else if (std.mem.eql(u8, cmd, "hooks") and (std.mem.eql(u8, sub, "install") or std.mem.eql(u8, sub, "uninstall"))) {
+        var target: ?Kind = null;
+        var yes = false;
+        for (args[3..]) |a| {
+            if (std.mem.eql(u8, a, "--yes")) {
+                yes = true;
+            } else if (Kind.parse(a)) |k| {
+                if (target != null) {
+                    try std.Io.File.stdout().writeStreamingAll(init.io, help);
+                    std.process.exit(2);
+                }
+                target = k;
+            } else {
+                try std.Io.File.stdout().writeStreamingAll(init.io, help);
+                std.process.exit(2);
+            }
+        }
+        try settings.change(ctx, target, std.mem.eql(u8, sub, "install"), yes);
     } else {
         try std.Io.File.stdout().writeStreamingAll(init.io, help);
         std.process.exit(2);
@@ -104,7 +126,10 @@ fn runHook(init: std.process.Init, args: []const [:0]const u8) !void {
     if (args.len < 3) return;
     const ctx, const db = try open(init);
     defer db.close();
-    try agent.hook(ctx, db, args[2]);
+    if (args.len >= 4) if (Kind.parse(args[2])) |kind| {
+        return agent.hook(ctx, db, kind, args[3]);
+    };
+    try agent.hook(ctx, db, .claude, args[2]);
 }
 
 fn open(init: std.process.Init) !struct { util.Ctx, Db } {

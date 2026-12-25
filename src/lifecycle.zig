@@ -1,8 +1,8 @@
 //! Starts and stops agents, for the TUI and for other devices.
 const std = @import("std");
 const background = @import("background.zig");
-const claude = @import("claude.zig");
 const db_mod = @import("db.zig");
+const program = @import("program.zig");
 const tmux = @import("tmux.zig");
 const util = @import("util.zig");
 const Agent = db_mod.Agent;
@@ -18,16 +18,16 @@ pub fn interrupts(ctx: Ctx, arena: Allocator, db: Db, a: Agent) !bool {
     return util.runsCommand(ctx, arena, latest.pid, latest.pid_start) orelse true;
 }
 
-/// Returns false if Claude Code could not stop an agent in the background.
+/// Returns false if the agent could not be stopped.
 pub fn stop(ctx: Ctx, arena: Allocator, db: Db, a: Agent) !bool {
     // Closing the tmux session only closes the view of an agent in the background.
-    if (a.job.len > 0 and util.alive(ctx, arena, a.pid, a.pid_start)) {
+    if (a.kind == .claude and a.job.len > 0 and util.alive(ctx, arena, a.pid, a.pid_start)) {
         if (!try background.stop(ctx, arena, a.job)) return false;
     }
     if (a.tmux.len > 0) {
         const session = try std.fmt.allocPrint(arena, "={s}", .{a.tmux});
         _ = try tmux.run(ctx, arena, &.{ "kill-session", "-t", session });
-    } else if (util.alive(ctx, arena, a.pid, a.pid_start)) {
+    } else if (a.kind == .claude and util.alive(ctx, arena, a.pid, a.pid_start)) {
         try std.posix.kill(@intCast(a.pid), .TERM);
     }
     try db.setStatus(a.id, .ended, ctx.now());
@@ -58,7 +58,7 @@ pub fn stopAll(ctx: Ctx, arena: Allocator, db: Db, agents: []const Agent, interr
 
 pub const Start = union(enum) {
     /// `group` is empty to let the agent choose one.
-    blank: struct { folder: []const u8, group: []const u8 },
+    blank: struct { folder: []const u8, group: []const u8, kind: db_mod.Kind = .claude },
     resumed: Agent,
     forked: Agent,
     attached: Agent,
@@ -72,13 +72,20 @@ pub const Started = union(enum) {
 
 /// How to open an agent that is not in tmux, or null if it runs in another terminal.
 pub fn opening(ctx: Ctx, arena: Allocator, a: Agent) !?Start {
-    if (try background.exists(ctx, arena, a.job)) return .{ .attached = a };
+    if (a.kind == .claude and try background.exists(ctx, arena, a.job)) return .{ .attached = a };
     return if (a.status == .ended) .{ .resumed = a } else null;
 }
 
-/// Starts Claude in a new tmux session.
+/// Starts an agent in a new tmux session.
 pub fn start(ctx: Ctx, arena: Allocator, db: Db, how: Start) !Started {
     const now = ctx.now();
+    const kind: db_mod.Kind = switch (how) {
+        .blank => |b| b.kind,
+        .resumed, .forked, .attached => |a| a.kind,
+    };
+    if (how == .forked and kind == .agy)
+        return .{ .failed = "Antigravity cannot open a copy of a running session." };
+
     const id = switch (how) {
         .resumed, .attached => |a| a.id,
         else => try util.uuid(ctx.io, arena),
@@ -90,16 +97,24 @@ pub fn start(ctx: Ctx, arena: Allocator, db: Db, how: Start) !Started {
     std.Io.Dir.cwd().access(ctx.io, cwd, .{}) catch
         return .{ .failed = try std.fmt.allocPrint(arena, "The folder {s} no longer exists.", .{cwd}) };
 
-    const program = try claude.find(ctx, arena) orelse return .{ .failed = "`claude` was not found on your PATH." };
-    const argv: []const []const u8 = switch (how) {
-        .blank => &.{ program, "--session-id", id },
-        .resumed => &.{ program, "--resume", id },
-        .forked => |a| &.{ program, "--resume", a.id, "--fork-session", "--session-id", id },
-        .attached => |a| &.{ program, "attach", a.job },
+    const bin = try program.find(ctx, arena, kind) orelse
+        return .{ .failed = try std.fmt.allocPrint(arena, "`{s}` was not found on your PATH.", .{kind.program()}) };
+    const argv: []const []const u8 = switch (kind) {
+        .claude => switch (how) {
+            .blank => &.{ bin, "--session-id", id },
+            .resumed => &.{ bin, "--resume", id },
+            .forked => |a| &.{ bin, "--resume", a.id, "--fork-session", "--session-id", id },
+            .attached => |a| &.{ bin, "attach", a.job },
+        },
+        .agy => switch (how) {
+            .blank => &.{ bin, "--no-server" },
+            .resumed => &.{ bin, "--no-server", "--resume", id },
+            .forked, .attached => unreachable,
+        },
     };
     const session = try tmux.newName(ctx, arena);
 
-    try db.ensure(id, cwd, now);
+    try db.ensure(id, cwd, kind, now);
     switch (how) {
         .blank => |b| if (b.group.len > 0) try db.setGroup(id, b.group, false),
         .resumed, .attached => {},

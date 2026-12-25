@@ -30,6 +30,16 @@ pub const Ctx = struct {
         if (ctx.env.get("CLAUDE_CONFIG_DIR")) |d| if (d.len > 0) return d;
         return std.fs.path.join(arena, &.{ try ctx.home(), ".claude" });
     }
+
+    pub fn agyConfigDir(ctx: Ctx, arena: std.mem.Allocator) ![]const u8 {
+        if (ctx.env.get("AGY_CONFIG_DIR")) |d| if (d.len > 0) return d;
+        return std.fs.path.join(arena, &.{ try ctx.home(), ".gemini", "config" });
+    }
+
+    pub fn agyCliDir(ctx: Ctx, arena: std.mem.Allocator) ![]const u8 {
+        if (ctx.env.get("AGY_CLI_DIR")) |d| if (d.len > 0) return d;
+        return std.fs.path.join(arena, &.{ try ctx.home(), ".gemini", "antigravity-cli" });
+    }
 };
 
 pub fn dataDir(arena: std.mem.Allocator, env: *std.process.Environ.Map) ![]const u8 {

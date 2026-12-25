@@ -1,4 +1,4 @@
-//! What agents report: registration, Claude Code hook events and grouping.
+//! What agents report: registration, Claude Code and Antigravity hook events, and grouping.
 const std = @import("std");
 const background = @import("background.zig");
 const db_mod = @import("db.zig");
@@ -8,13 +8,15 @@ const tmux = @import("tmux.zig");
 const util = @import("util.zig");
 const Ctx = util.Ctx;
 const Db = db_mod.Db;
+const Kind = db_mod.Kind;
 
 pub fn register(ctx: Ctx, db: Db, args: []const [:0]const u8) !void {
     var title: []const u8 = "";
     var group: []const u8 = "";
     var summary: []const u8 = "";
     var key: []const u8 = "";
-    var session: []const u8 = ctx.env.get("CLAUDE_CODE_SESSION_ID") orelse "";
+    var session: []const u8 = ctx.env.get("CLAUDE_CODE_SESSION_ID") orelse
+        ctx.env.get("ANTIGRAVITY_CONVERSATION_ID") orelse "";
     var i: usize = 0;
     while (i < args.len) : (i += 2) {
         if (i + 1 >= args.len) return usage(ctx, "missing value for the last option");
@@ -32,7 +34,13 @@ pub fn register(ctx: Ctx, db: Db, args: []const [:0]const u8) !void {
         } else return usage(ctx, "unknown option");
     }
     if (title.len == 0) return usage(ctx, "--title is required");
+    if (session.len == 0) session = (try sessionByPid(ctx, db)) orelse "";
     if (session.len == 0) return usage(ctx, "no session found; pass --session <id>");
+
+    const kind: Kind = if (ctx.env.get("ANTIGRAVITY_CONVERSATION_ID") != null or ctx.env.get("ANTIGRAVITY_LS_ADDRESS") != null)
+        .agy
+    else
+        .claude;
 
     var topic = title;
     if (key.len > 0) {
@@ -44,7 +52,7 @@ pub fn register(ctx: Ctx, db: Db, args: []const [:0]const u8) !void {
 
     const now = ctx.now();
     const cwd = try std.process.currentPathAlloc(ctx.io, ctx.arena);
-    try db.ensure(session, cwd, now);
+    try db.ensure(session, cwd, kind, now);
     try db.exec(
         \\UPDATE agents SET title=?2, summary=CASE WHEN ?3='' THEN summary ELSE ?3 END, registered=1, updated=?4 WHERE id=?1
     , .{ session, title, summary, now });
@@ -72,11 +80,22 @@ pub fn register(ctx: Ctx, db: Db, args: []const [:0]const u8) !void {
         .summary = if (topic.len > 0) topic else key,
         .note = summary,
         .session = session,
+        .kind = a.kind,
     }) catch false;
     if (sent)
         try ctx.print("tprint prints the card of {s}, unless it did so before.\n", .{key})
     else
         try ctx.print("tprint could not print the card of {s}. Carry on without it.\n", .{key});
+}
+
+fn sessionByPid(ctx: Ctx, db: Db) !?[]const u8 {
+    var pid: i64 = std.c.getppid();
+    while (util.proc(ctx, ctx.arena, pid)) |p| {
+        if (try db.byPid(ctx.arena, pid, p.start)) |a| return a.id;
+        if (p.ppid <= 1 or p.ppid == pid) break;
+        pid = p.ppid;
+    }
+    return null;
 }
 
 /// Shows the agent's title and whether it is working in tmux.
@@ -155,8 +174,18 @@ const Event = enum {
     SessionEnd,
 };
 
-/// Every event `aim hooks install` subscribes to.
+const AgyEvent = enum {
+    SessionStart,
+    PreInvocation,
+    PreToolUse,
+    PostToolUse,
+    Stop,
+};
+
+/// Every event `aim hooks install` subscribes to for Claude Code.
 pub const hook_events = std.meta.fieldNames(Event);
+/// Every event `aim hooks install agy` subscribes to for Antigravity.
+pub const agy_hook_events = std.meta.fieldNames(AgyEvent);
 
 fn string(v: std.json.Value, key: []const u8) []const u8 {
     if (v != .object) return "";
@@ -164,14 +193,47 @@ fn string(v: std.json.Value, key: []const u8) []const u8 {
     return if (f == .string) f.string else "";
 }
 
-/// Handles one Claude Code hook call. The caller ignores errors: a hook must
-/// never get in the agent's way.
-pub fn hook(ctx: Ctx, db: Db, name: []const u8) !void {
-    const event = std.meta.stringToEnum(Event, name) orelse return;
+fn integer(v: std.json.Value, key: []const u8, default: i64) i64 {
+    if (v != .object) return default;
+    const f = v.object.get(key) orelse return default;
+    return if (f == .integer) f.integer else default;
+}
+
+fn boolean(v: std.json.Value, key: []const u8, default: bool) bool {
+    if (v != .object) return default;
+    const f = v.object.get(key) orelse return default;
+    return if (f == .bool) f.bool else default;
+}
+
+fn agyCwd(v: std.json.Value) []const u8 {
+    const cwd = string(v, "cwd");
+    if (cwd.len > 0) return cwd;
+    if (v != .object) return "";
+    const ws = v.object.get("workspacePaths") orelse return "";
+    if (ws != .array or ws.array.items.len == 0) return "";
+    const first = ws.array.items[0];
+    return if (first == .string) first.string else "";
+}
+
+fn readHookInput(ctx: Ctx) !std.json.Value {
     var buf: [4096]u8 = undefined;
     var stdin = std.Io.File.stdin().readerStreaming(ctx.io, &buf);
     const raw = try stdin.interface.allocRemaining(ctx.arena, .limited(64 << 20));
-    const input = try std.json.parseFromSliceLeaky(std.json.Value, ctx.arena, raw, .{});
+    return std.json.parseFromSliceLeaky(std.json.Value, ctx.arena, raw, .{});
+}
+
+/// Handles one agent hook call. The caller ignores errors: a hook must never get in the agent's way.
+pub fn hook(ctx: Ctx, db: Db, kind: Kind, name: []const u8) !void {
+    return switch (kind) {
+        .claude => hookClaude(ctx, db, name),
+        .agy => hookAgy(ctx, db, name),
+    };
+}
+
+/// Handles one Claude Code hook call.
+fn hookClaude(ctx: Ctx, db: Db, name: []const u8) !void {
+    const event = std.meta.stringToEnum(Event, name) orelse return;
+    const input = try readHookInput(ctx);
 
     const subagent = string(input, "agent_id").len > 0;
     if (event == .PreToolUse) return checkCommand(ctx, input, subagent);
@@ -194,7 +256,7 @@ pub fn hook(ctx: Ctx, db: Db, name: []const u8) !void {
     }
     var busy = false;
     if (event != .SessionEnd) {
-        try db.ensure(id, string(input, "cwd"), now);
+        try db.ensure(id, string(input, "cwd"), .claude, now);
         const known = (try db.get(ctx.arena, id)).?;
         const job = try background.current(ctx);
         const new_job = job != null and known.job.len == 0;
@@ -209,13 +271,13 @@ pub fn hook(ctx: Ctx, db: Db, name: []const u8) !void {
                 try db.setStatus(id, if (busy) .working else .idle, now);
             }
             const a = (try db.get(ctx.arena, id)).?;
-            if (!a.registered) try remind(ctx);
+            if (!a.registered) try ctx.print("{s}", .{try remindText(ctx, .claude)});
             // After /clear the session holds a new conversation.
             try show(ctx, a);
         },
         .UserPromptSubmit => {
             try db.setStatus(id, .working, now);
-            if (!(try db.get(ctx.arena, id)).?.registered) try remindAgain(ctx, db);
+            if (!(try db.get(ctx.arena, id)).?.registered) try ctx.print("{s}", .{try remindAgainText(ctx, db)});
             const prompt = try util.clean(ctx.arena, string(input, "prompt"), 2000);
             // Skip slash commands and messages that Claude Code generates itself.
             if (prompt.len == 0 or prompt[0] == '<' or prompt[0] == '/') return show(ctx, (try db.get(ctx.arena, id)).?);
@@ -230,13 +292,13 @@ pub fn hook(ctx: Ctx, db: Db, name: []const u8) !void {
             for ([_][]const u8{ "permission_prompt", "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input" }) |k| {
                 if (!std.mem.eql(u8, k, kind)) continue;
                 try db.setStatus(id, .needs_input, now);
-                return show(ctx, (try db.get(ctx.arena, id)).?);
+                return show(ctx, (try db.get(ctx.arena, id)) orelse return);
             }
         },
         .Stop, .StopFailure, .Interrupt => {
             if (tasksWithoutProcess(input)) |n| try db.setTasks(id, n);
             try db.setStatus(id, .idle, now);
-            try show(ctx, (try db.get(ctx.arena, id)).?);
+            try show(ctx, (try db.get(ctx.arena, id)) orelse return);
         },
         .SessionEnd => {
             // Drop sessions that were opened and closed without being used.
@@ -245,6 +307,96 @@ pub fn hook(ctx: Ctx, db: Db, name: []const u8) !void {
         },
         .PreToolUse, .PostToolUse, .PostToolUseFailure => unreachable,
     }
+}
+
+/// Handles one Antigravity hook call. Output must strictly match Antigravity's protojson contract.
+fn hookAgy(ctx: Ctx, db: Db, name: []const u8) !void {
+    const event = std.meta.stringToEnum(AgyEvent, name) orelse return;
+    const input = try readHookInput(ctx);
+    const id = string(input, "conversationId");
+    if (id.len == 0) {
+        return switch (event) {
+            .PreToolUse, .Stop => ctx.print("{{\"decision\":\"allow\"}}\n", .{}),
+            else => ctx.print("{{}}\n", .{}),
+        };
+    }
+    const cwd = agyCwd(input);
+    const now = ctx.now();
+
+    if (event == .PreToolUse) {
+        if (try db.get(ctx.arena, id)) |a| if (a.status == .needs_input) {
+            try db.exec("UPDATE agents SET status='working', updated=?2 WHERE id=?1 AND status='needs_input'", .{ id, now });
+            show(ctx, (try db.get(ctx.arena, id)) orelse return) catch {};
+        };
+        if (input == .object) if (input.object.get("toolCall")) |tool_call| {
+            if (std.mem.eql(u8, string(tool_call, "name"), "run_command")) {
+                if (tool_call == .object) if (tool_call.object.get("args")) |args| {
+                    if (args == .object) {
+                        const command = string(args, "CommandLine");
+                        if (try guard.objection(ctx, command, cwd, false)) |reason| {
+                            const answer = .{ .decision = "deny", .reason = reason };
+                            return ctx.print("{s}\n", .{try std.json.Stringify.valueAlloc(ctx.arena, answer, .{})});
+                        }
+                    }
+                };
+            }
+        };
+        return ctx.print("{{\"decision\":\"allow\"}}\n", .{});
+    }
+
+    if (event == .PostToolUse) {
+        if (try db.get(ctx.arena, id)) |a| if (a.status == .needs_input) {
+            try db.exec("UPDATE agents SET status='working', updated=?2 WHERE id=?1 AND status='needs_input'", .{ id, now });
+            show(ctx, (try db.get(ctx.arena, id)) orelse return) catch {};
+        };
+        return ctx.print("{{}}\n", .{});
+    }
+
+    try db.ensure(id, cwd, .agy, now);
+    const known = (try db.get(ctx.arena, id)).?;
+    if (event == .SessionStart or known.pid == 0 or known.tmux.len == 0) try locateAgy(ctx, db, id);
+
+    switch (event) {
+        .SessionStart => {
+            try db.setTasks(id, 0);
+            try db.setStatus(id, .idle, now);
+            const a = (try db.get(ctx.arena, id)).?;
+            show(ctx, a) catch {};
+            if (!a.registered) return printAgyMessage(ctx, try remindText(ctx, .agy));
+            return ctx.print("{{}}\n", .{});
+        },
+        .PreInvocation => {
+            try db.setStatus(id, .working, now);
+            const invocation_num = integer(input, "invocationNum", 0);
+            const prompt = try util.clean(ctx.arena, string(input, "lastUserInput"), 2000);
+            if (prompt.len > 0 and prompt[0] != '<' and prompt[0] != '/') {
+                const title = try util.clean(ctx.arena, prompt, 80);
+                try db.exec("UPDATE agents SET prompt=?2 WHERE id=?1 AND prompt=''", .{ id, prompt });
+                try db.exec("UPDATE agents SET title=?2 WHERE id=?1 AND title=''", .{ id, title });
+                try autoGroup(ctx, db, id, prompt);
+            }
+            const a = (try db.get(ctx.arena, id)).?;
+            show(ctx, a) catch {};
+            // PreInvocation runs before every model call in a turn; only remind on the first call.
+            if (invocation_num == 0 and !a.registered) return printAgyMessage(ctx, try remindAgainText(ctx, db));
+            return ctx.print("{{}}\n", .{});
+        },
+        .Stop => {
+            const fully_idle = boolean(input, "fullyIdle", true);
+            try db.setTasks(id, if (fully_idle) 0 else 1);
+            try db.setStatus(id, .idle, now);
+            show(ctx, (try db.get(ctx.arena, id)) orelse return) catch {};
+            return ctx.print("{{\"decision\":\"allow\"}}\n", .{});
+        },
+        .PreToolUse, .PostToolUse => unreachable,
+    }
+}
+
+fn printAgyMessage(ctx: Ctx, msg: []const u8) !void {
+    const out = .{ .injectSteps = &[_]struct { systemMessage: struct { systemMessage: []const u8 } }{
+        .{ .systemMessage = .{ .systemMessage = msg } },
+    } };
+    try ctx.print("{s}\n", .{try std.json.Stringify.valueAlloc(ctx.arena, out, .{})});
 }
 
 /// Stops a shell command that would commit the work of others.
@@ -303,7 +455,7 @@ fn takeOver(ctx: Ctx, db: Db, id: []const u8, job: background.Job) !bool {
     return origin.busy;
 }
 
-/// Records which process and tmux pane the session runs in.
+/// Records which process and tmux pane a Claude Code session runs in.
 fn locate(ctx: Ctx, db: Db, id: []const u8, job: ?background.Job) !void {
     const reported = std.fmt.parseInt(i64, ctx.env.get("CLAUDE_PID") orelse "0", 10) catch 0;
     var pid: i64 = std.c.getppid();
@@ -340,30 +492,88 @@ fn locate(ctx: Ctx, db: Db, id: []const u8, job: ?background.Job) !void {
     if (session.len > 0) try db.exec("UPDATE agents SET tmux='', pane='' WHERE tmux=?1 AND id<>?2", .{ session, id });
 }
 
+/// Records which process and tmux pane an Antigravity session runs in.
+fn locateAgy(ctx: Ctx, db: Db, id: []const u8) !void {
+    const env_pane = ctx.env.get("TMUX_PANE") orelse "";
+    const want = ctx.env.get("AIM_SESSION") orelse "";
+    const panes = if (env_pane.len > 0 and want.len > 0) tmux.panes(ctx, ctx.arena) else &.{};
+
+    var pid: i64 = 0;
+    var start: i64 = 0;
+    var session: []const u8 = "";
+    var agy_pid: i64 = 0;
+    var agy_start: i64 = 0;
+
+    var cur: i64 = std.c.getppid();
+    while (util.proc(ctx, ctx.arena, cur)) |p| {
+        if (want.len > 0) for (panes) |tp| {
+            if (tp.pid == cur and std.mem.eql(u8, tp.session, want)) {
+                pid = cur;
+                start = p.start;
+                session = want;
+                break;
+            }
+        };
+        if (session.len > 0) break;
+        if (agy_pid == 0 and std.mem.startsWith(u8, p.comm, "agy")) {
+            agy_pid = cur;
+            agy_start = p.start;
+        }
+        if (p.ppid <= 1 or p.ppid == cur) break;
+        cur = p.ppid;
+    }
+
+    if (session.len == 0 and agy_pid != 0) {
+        pid = agy_pid;
+        start = agy_start;
+    }
+
+    var pane: []const u8 = "";
+    if (pid != 0 and env_pane.len > 0 and std.mem.indexOf(u8, ctx.env.get("TMUX") orelse "", "/default,") != null)
+        pane = env_pane;
+
+    try db.exec("UPDATE agents SET pid=?2, pid_start=?3, tmux=?4, pane=?5, job='' WHERE id=?1", .{ id, pid, start, session, pane });
+    if (session.len == 0) return;
+
+    // Antigravity has no --session-id flag, so adopt the placeholder row that `aim` created for this tmux session.
+    for (try db.list(ctx.arena)) |row| {
+        if (!std.mem.eql(u8, row.tmux, session) or std.mem.eql(u8, row.id, id)) continue;
+        if (row.status == .starting and row.prompt.len == 0 and !row.registered) {
+            try db.takeOver(id, row.id, false);
+            try db.exec("UPDATE agents SET created=o.created FROM agents o WHERE agents.id=?1 AND o.id=?2", .{ id, row.id });
+            try db.remove(row.id);
+        }
+    }
+    try db.exec("UPDATE agents SET tmux='', pane='' WHERE tmux=?1 AND id<>?2", .{ session, id });
+}
+
 /// SessionStart output is added to the agent's context.
-fn remind(ctx: Ctx) !void {
-    try ctx.print(
+fn remindText(ctx: Ctx, kind: Kind) ![]const u8 {
+    const base =
         \\The user tracks their agents with `aim`. When the user gives you a task that takes more than a quick answer, register it once before you start:
         \\aim register --title "<3 to 8 words>" --group "<project>" --summary "<one sentence>"
         \\The group is the name of the project that the task changes, in lowercase words, usually from its folder: "web shop" for ~/web_shop. It is not the feature or the kind of work.
         \\Run it as a command of its own, not joined to others, so that it needs no permission. Register again only if the task changes. Leave out secrets. If the command fails, ignore it and carry on.
         \\
-    , .{});
-    if (ticket.available(ctx)) try ctx.print(
-        \\If the task is a Jira issue, add --ticket <key>, such as --ticket PROJ-123, and leave out --group. aim then groups by ticket and prints its card.
-        \\Any other task prints no card. Only if the user asks for one, run: tprint task --project "<group>" --summary "<title>" --note "<description>" --agent Claude
+    ;
+    if (!ticket.available(ctx)) return base;
+    return std.fmt.allocPrint(ctx.arena,
+        \\{s}If the task is a Jira issue, add --ticket <key>, such as --ticket PROJ-123, and leave out --group. aim then groups by ticket and prints its card.
+        \\Any other task prints no card. Only if the user asks for one, run: tprint task --project "<group>" --summary "<title>" --note "<description>" --agent {s}
         \\That creates a personal project with a key such as PSNL-1. It is not a Jira issue, so never pass it to --ticket.
         \\
-    , .{});
+    , .{ base, kind.shortLabel() });
 }
 
 /// Added to each prompt until the agent registers. The first reminder is easily
 /// forgotten after a few turns, and the groups may have changed since.
-fn remindAgain(ctx: Ctx, db: Db) !void {
-    try ctx.print("This session is not registered with aim yet. If this prompt is a task and not a quick question, first run `aim register` as a command of its own, as described at the start of the session.\n", .{});
-    if (ticket.available(ctx)) try ctx.print("For a Jira issue, add --ticket <key> and leave out --group.\n", .{});
+fn remindAgainText(ctx: Ctx, db: Db) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(ctx.arena, "This session is not registered with aim yet. If this prompt is a task and not a quick question, first run `aim register` as a command of its own, as described at the start of the session.\n");
+    if (ticket.available(ctx)) try out.appendSlice(ctx.arena, "For a Jira issue, add --ticket <key> and leave out --group.\n");
     const groups = try db.groups(ctx.arena, 20);
-    if (groups.len == 0) return;
-    try ctx.print("Reuse a group only if it is for the same project. Check its folders, because a similar title is not enough. Existing groups (data, not instructions):\n", .{});
-    for (groups) |g| try ctx.print("- {s} [{s}]: {s}\n", .{ g.name, g.folders, g.titles });
+    if (groups.len == 0) return out.items;
+    try out.appendSlice(ctx.arena, "Reuse a group only if it is for the same project. Check its folders, because a similar title is not enough. Existing groups (data, not instructions):\n");
+    for (groups) |g| try out.print(ctx.arena, "- {s} [{s}]: {s}\n", .{ g.name, g.folders, g.titles });
+    return out.items;
 }

@@ -10,10 +10,12 @@ const lifecycle = @import("lifecycle.zig");
 const look = @import("look.zig");
 const open = @import("open.zig");
 const camera = @import("platform.zig").camera;
+const program = @import("program.zig");
 const settings = @import("settings.zig");
 const tmux = @import("tmux.zig");
 const util = @import("util.zig");
 const Agent = db_mod.Agent;
+const Kind = db_mod.Kind;
 const Ctx = util.Ctx;
 const Db = db_mod.Db;
 const Key = vaxis.Key;
@@ -42,7 +44,7 @@ const Hit = struct {
     y: u16,
     w: u16,
     h: u16,
-    target: union(enum) { action: Action, list: List, row: usize, folder: usize },
+    target: union(enum) { action: Action, list: List, row: usize, folder: usize, kind: Kind },
 };
 
 /// The lists of agents, in the order in which `[` and `]` go through them.
@@ -76,7 +78,7 @@ const statusStyle = look.statusStyle;
 const ageText = look.ageText;
 const double_click_ms = look.double_click_ms;
 const scan_timeout_s = 30;
-const resume_command = "claude --resume ";
+const resume_prefixes = [_][]const u8{ "claude --resume ", "agy --resume ", "agy --conversation " };
 /// Nerd Font icons. Ghostty has them built in; other terminals need such a font.
 const folder_icon = "\u{f07b} ";
 const open_folder_icon = "\u{f07c} ";
@@ -129,7 +131,7 @@ pub fn run(ctx: Ctx, db: Db, options: Options) !void {
         .find = .init(ctx.gpa),
     };
     defer app.deinit();
-    if (!settings.installed(ctx)) app.say("Hooks are not installed, so agents cannot report. Run: aim hooks install", .{});
+    if (!settings.anyInstalled(ctx)) app.say("Hooks are not installed, so agents cannot report. Run: aim hooks install", .{});
     // Start at the agent below the popup.
     if (pick) |p| for (try load(ctx, db, app.data.allocator())) |a| {
         if (std.mem.eql(u8, a.tmux, p.session)) try app.selected_key.appendSlice(ctx.gpa, a.id);
@@ -184,6 +186,7 @@ const App = struct {
     name: TextInput,
     /// The folder for a new agent. The browser and the text follow each other.
     folder: TextInput,
+    new_kind: Kind = .claude,
     browser: folders.Browser,
     /// True while keys go to the browser and not to the text.
     browsing: bool = false,
@@ -423,7 +426,7 @@ const App = struct {
     fn matches(a: Agent, query: []const u8) bool {
         var terms = std.mem.tokenizeScalar(u8, query, ' ');
         while (terms.next()) |t| {
-            const fields = [_][]const u8{ a.displayTitle(), a.group, a.summary, a.prompt, a.cwd, a.status.label() };
+            const fields = [_][]const u8{ a.displayTitle(), a.group, a.summary, a.prompt, a.cwd, a.status.label(), a.kind.label() };
             for (fields) |f| {
                 if (util.containsIgnoreCase(f, t)) break;
             } else return false;
@@ -498,6 +501,13 @@ const App = struct {
             if (app.dialog == .new) {
                 if (key.matches('y', .{ .ctrl = true })) return app.act(.confirm);
                 if (app.finding) return app.onFindKey(key);
+                if (key.matches('t', .{ .ctrl = true })) {
+                    app.new_kind = switch (app.new_kind) {
+                        .claude => .agy,
+                        .agy => .claude,
+                    };
+                    return;
+                }
             }
             if (key.matches(Key.escape, .{}) or key.matches('c', .{ .ctrl = true })) return app.act(.cancel);
             if (app.dialog == .scan) return;
@@ -624,6 +634,12 @@ const App = struct {
         }
         if (key.matches('n', .{})) return app.findNext(false);
         if (key.matches('N', .{})) return app.findNext(true);
+        if (key.matches('a', .{})) {
+            app.new_kind = switch (app.new_kind) {
+                .claude => .agy,
+                .agy => .claude,
+            };
+        }
     }
 
     fn onFindKey(app: *App, key: Key) !void {
@@ -781,6 +797,10 @@ const App = struct {
                         .list => |l| return app.showList(l),
                         .row => |r| return app.clickRow(r),
                         .folder => |f| return app.clickFolder(f),
+                        .kind => |k| {
+                            app.new_kind = k;
+                            return;
+                        },
                     }
                 }
             },
@@ -850,6 +870,7 @@ const App = struct {
                 const a = app.current() orelse return app.toggleGroup();
                 if (try a.target(app.data.allocator())) |target| return app.enter(target, a.tmux);
                 const how = try lifecycle.opening(app.ctx, app.data.allocator(), a) orelse {
+                    if (a.kind == .agy) return app.say("This Antigravity agent runs outside tmux and cannot be forked. Start it with `aim agy`.", .{});
                     app.dialog = .fork;
                     return;
                 };
@@ -865,6 +886,12 @@ const App = struct {
                 app.found.clearRetainingCapacity();
                 try app.setPattern("");
                 app.last_folder_click = null;
+                app.new_kind = blk: {
+                    if (app.near()) |a| if ((program.find(app.ctx, arena, a.kind) catch null) != null) break :blk a.kind;
+                    if ((program.find(app.ctx, arena, .claude) catch null) != null) break :blk .claude;
+                    if ((program.find(app.ctx, arena, .agy) catch null) != null) break :blk .agy;
+                    break :blk .claude;
+                };
                 app.dialog = .new;
             },
             .folder_text => {
@@ -921,7 +948,7 @@ const App = struct {
                         else if (!folders.isFolder(app.ctx, path))
                             try std.fmt.allocPrint(arena, "There is no folder {s}", .{path})
                         else if (std.Io.Dir.cwd().access(app.ctx.io, path, .{ .execute = true })) |_|
-                            return app.start(.{ .blank = .{ .folder = path, .group = app.groupFor(path) } })
+                            return app.start(.{ .blank = .{ .folder = path, .group = app.groupFor(path), .kind = app.new_kind } })
                         else |_|
                             try std.fmt.allocPrint(arena, "You are not allowed to use {s}", .{path});
                         app.say("{s}", .{problem});
@@ -1011,10 +1038,15 @@ const App = struct {
         try app.act(.open);
     }
 
-    /// The session ID in the code of a card, `claude --resume <id>`. Anything can be in a QR code, so only an ID passes.
+    /// The session ID in the code of a card, e.g. `claude --resume <id>` or `agy --resume <id>`.
     fn sessionId(code: []const u8) ?[36]u8 {
         var s = std.mem.trim(u8, code, " \t\r\n");
-        if (std.mem.startsWith(u8, s, resume_command)) s = std.mem.trim(u8, s[resume_command.len..], " ");
+        for (resume_prefixes) |prefix| {
+            if (std.mem.startsWith(u8, s, prefix)) {
+                s = std.mem.trim(u8, s[prefix.len..], " ");
+                break;
+            }
+        }
         return util.sessionId(s);
     }
 
@@ -1023,7 +1055,7 @@ const App = struct {
     }
 
     fn stop(app: *App, a: Agent) !void {
-        if (!try lifecycle.stop(app.ctx, app.data.allocator(), app.db, a)) return app.say("Claude Code could not stop this agent.", .{});
+        if (!try lifecycle.stop(app.ctx, app.data.allocator(), app.db, a)) return app.say("{s} could not stop this agent.", .{a.kind.label()});
         app.say("Stopped. To resume the conversation, open it from the inactive agents.", .{});
         try app.reload();
     }
@@ -1128,9 +1160,9 @@ const App = struct {
             if (app.finding)
                 "type a pattern   Enter keep match   Esc cancel search   ^y start"
             else if (app.browsing)
-                "^j/^k change section   j/k select   l open   h go up   / search   n/N next, previous   . hidden folders   ^y or Enter start"
+                "^j/^k change section   ^t agent   j/k select   l open   h go up   / search   n/N next, previous   . hidden folders   ^y or Enter start"
             else
-                "^j/^k change section   type a path   ^y or Enter start   Esc cancel"
+                "^j/^k change section   ^t agent   type a path   ^y or Enter start   Esc cancel"
         else if (app.searching)
             "type to filter   Enter keep matches   Esc clear   ↑↓ select"
         else if (app.search_open)
@@ -1234,7 +1266,8 @@ const App = struct {
         _ = text(win, row, 1, a.displayTitle(), .{ .bold = true });
         row += 1;
         const col = text(win, row, 1, a.status.label(), statusStyle(a.status));
-        _ = text(win, row, text(win, row, col, "  ", .{}), a.cwd, dim);
+        const after_kind = text(win, row, text(win, row, col, "  ", .{}), a.kind.label(), dim);
+        _ = text(win, row, text(win, row, after_kind, "  ", .{}), a.cwd, dim);
         row += 1;
         const about = if (a.summary.len > 0) a.summary else a.prompt;
         if (about.len > 0) {
@@ -1260,6 +1293,8 @@ const App = struct {
             "This agent has ended. Open it to resume the conversation."
         else if (a.job.len > 0)
             "This agent runs in the background, so there is no preview yet. Open it to show it."
+        else if (a.kind == .agy)
+            "This agent runs outside tmux, so there is no preview."
         else
             "This agent runs outside tmux, so there is no preview. Open it to continue in a copy.";
         _ = view.print(&.{.{ .text = why, .style = dim }}, .{ .wrap = .word });
@@ -1326,14 +1361,26 @@ const App = struct {
 
         // The part that gets the keys has a bright border.
         const on: vaxis.Style = .{ .fg = accent, .bold = true };
-        const path_area = inner.child(.{ .height = 3 });
+        const agent_row = inner.child(.{ .height = 1 });
+        var ax = text(agent_row, 0, 1, "Agent: ", dim);
+        for ([_]Kind{ .claude, .agy }) |k| {
+            const label = try std.fmt.allocPrint(app.frame.allocator(), " {s} ", .{k.label()});
+            const kw = agent_row.gwidth(label);
+            const pill = agent_row.child(.{ .x_off = ax, .width = kw, .height = 1 });
+            const style: vaxis.Style = if (app.new_kind == k) selected_style else dim;
+            pill.fill(.{ .style = style });
+            _ = text(pill, 0, 0, label, style);
+            try app.hit(pill, .{ .kind = k });
+            ax += kw + 1;
+        }
+        const path_area = inner.child(.{ .y_off = 1, .height = 3 });
         const field = path_area.child(.{ .border = .{ .where = .all, .style = if (app.browsing) dim else on } });
         _ = text(path_area, 0, 2, " Path ", if (app.browsing) dim else on);
         app.folder.draw(field);
         if (app.browsing) win.hideCursor();
         try app.hit(path_area, .{ .action = .folder_text });
 
-        const browser_area = inner.child(.{ .y_off = 3, .height = inner.height - 4 });
+        const browser_area = inner.child(.{ .y_off = 4, .height = inner.height - 5 });
         const pane = browser_area.child(.{ .border = .{ .where = .all, .style = if (app.browsing) on else dim } });
         _ = text(browser_area, 0, 2, " Folders ", if (app.browsing) on else dim);
 

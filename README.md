@@ -24,7 +24,7 @@ Agents register what they are working on. `aim` groups them by project, lets you
 - tmux (tested with 3.8a)
 - On Linux: systemd, to run the web server in the background. On macOS, launchd does this
 - SQLite 3, OpenSSL 3 or newer and libqrencode, including their development files
-- [Claude Code](https://claude.com/claude-code), the only agent supported so far
+- [Claude Code](https://claude.com/claude-code) and/or [Antigravity CLI](https://antigravity.google) (`agy`)
 - Optional: `tprint`, to print a card for each Jira ticket, see below
 - Optional: a Nerd Font for the folder icons. Ghostty has them built in.
 
@@ -33,10 +33,10 @@ Agents register what they are working on. `aim` groups them by project, lets you
 ```sh
 make install         # builds aim, copies it to ~/.local/bin and installs its service
 make skills          # installs the skill that teaches agents to register
-aim hooks install    # lets Claude Code report to aim
+aim hooks install    # lets Claude Code and/or Antigravity report to aim
 ```
 
-`aim hooks install` shows the changes to Claude Code's `settings.json`, asks before writing, and makes a backup. Add `--yes` to skip the question. Your other hooks and settings are kept.
+`aim hooks install` installs hooks for every detected agent CLI (pass `claude` or `agy` to pick one). For Claude Code it updates `settings.json`; for Antigravity it updates `~/.gemini/config/hooks.json` and adds the `aim register` allow rule to `~/.gemini/antigravity-cli/settings.json`. It shows each change, asks before writing, and makes a backup. Add `--yes` to skip the question. Your other hooks and settings are kept.
 
 Use `make install PREFIX=/some/path` to install somewhere else. `make run` builds and opens the TUI without installing.
 
@@ -70,13 +70,14 @@ The mouse works too: click to select, double-click to open, scroll the list or t
 
 ### Start an agent from a shell
 
-`aim claude` starts Claude Code in the current folder, inside tmux, and takes the options of `claude`. Only agents in tmux can be opened from `aim` and controlled from other devices. To always use it, add this to your shell's configuration. `make install` reminds you if it is missing:
+`aim claude` and `aim agy` start Claude Code and Antigravity CLI in the current folder, inside tmux, and take the options of `claude` and `agy` (`aim agy` passes `--no-server` unless `--server` is given, so each session stays inside tmux). Only agents in tmux can be opened from `aim` and controlled from other devices. To always use them, add these lines to your shell's configuration. `make install` reminds you if either is missing:
 
 ```sh
 alias claude='aim claude'
+alias agy='aim agy'
 ```
 
-Scripts and commands such as `claude -p` and `claude mcp` still run without tmux.
+Scripts and commands such as `claude -p`, `claude mcp`, `agy -p`, and `agy models` still run without tmux.
 
 ### Switch between agents
 
@@ -211,6 +212,7 @@ aim history            Show the commits of the jj repository in this folder, and
 aim list               Print all agents
 aim groups             Print existing groups
 aim claude [...]       Start Claude Code in tmux. Takes the options of Claude Code
+aim agy [...]          Start Antigravity CLI in tmux. Takes the options of agy
 aim start              Start the web server in the background, and at every login
 aim stop               Stop it, and no longer start it at login
 aim restart            Stop it and start it again
@@ -223,8 +225,10 @@ aim pair [--host <name or IP address>] [--port <number>]
 aim devices            Print the paired devices
 aim unpair <number>    Lock out a device
 aim register --title <text> [--ticket <key>] [--group <name>] [--summary <text>] [--session <id>]
-aim hooks install      Add the hooks to Claude Code
-aim hooks uninstall    Remove them
+aim hooks install [claude|agy] [--yes]
+                       Add hooks to Claude Code and/or Antigravity
+aim hooks uninstall [claude|agy] [--yes]
+                       Remove them
 ```
 
 ## Control the agents from other devices
@@ -312,14 +316,14 @@ This returns the agents, newest first:
 
 - `status` is `starting`, `working`, `needs_input`, `idle` or `ended`.
 - `shell` is true while the agent runs a shell command, also one in the background. An idle agent can have one.
-- `id` is the session ID of Claude Code. `resume_command` continues the session, and only works in its `folder`. For an agent in the background it is `claude attach …`.
+- `id` is the session ID (or Antigravity conversation ID). `resume_command` continues the session, and only works in its `folder`. For a Claude Code agent in the background it is `claude attach …`.
 - `controllable` is true for an agent in tmux. The screen and input addresses only work for those.
 - `created` and `updated` are in seconds since 1970.
 - `title` is empty for an agent that did not register, because its title is the start of its prompt. This list never contains prompts.
 
 ### `POST /api/agents`
 
-This starts a new agent in tmux, in the folder that you send as `{"folder":"~/shop"}`. The path must start with `/` or `~`. The answer is the ID of the agent, as `{"id":"…"}`. If the folder does not exist or cannot be used, the answer is status 404. Do not repeat a request that got no answer, because it may have started an agent.
+This starts a new agent in tmux, in the folder that you send as `{"folder":"~/shop"}` (optionally add `"program":"agy"` to start Antigravity CLI; defaults to `"claude"`). The path must start with `/` or `~`. The answer is the ID of the agent, as `{"id":"…"}`. If the folder does not exist or cannot be used, the answer is status 404. Do not repeat a request that got no answer, because it may have started an agent.
 
 ### `GET /api/folders?path=<path>`
 
@@ -375,7 +379,7 @@ Use `make install HOST=127.0.0.1` to keep the server on this computer. `PORT` ch
 ## How it works
 
 - **Registration:** hooks remind each agent to run `aim register` when it gets a task. The agent uses the name of its project as the group. An agent that you start in the folder of the selected agent begins in the same group. Sessions that do not register are titled with their first prompt and grouped by similar wording within the same folder.
-- **Status:** Claude Code's hooks report when an agent is working, needs input, is idle or has ended.
+- **Status:** Claude Code and Antigravity hooks report when an agent is working, needs input, is idle or has ended.
 - **tmux:** agents run in your normal tmux server with your own config. `aim` changes no config files. Its sessions have their own status bar, and use a separate key table, so global bindings such as `Ctrl+h` reach the agent and still work everywhere else.
 - **Server-wide tmux settings:** for keys such as `Shift+Enter`, `aim` turns on `extended-keys` and may add an entry to `terminal-features`. tmux has no per-session version of these. They last until the tmux server stops.
 
@@ -389,7 +393,7 @@ Titles, summaries, folders, the first prompt of each session, and the secrets of
 aim hooks uninstall
 aim stop
 rm ~/.local/bin/aim
-rm -r ~/.claude/skills/aim ~/.local/share/aim
+rm -r ~/.claude/skills/aim ~/.gemini/config/skills/aim ~/.local/share/aim
 ```
 
 Then remove the service. On Linux:

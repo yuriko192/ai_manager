@@ -13,6 +13,7 @@ const Ctx = util.Ctx;
 const background = @import("background.zig");
 const Agent = @import("db.zig").Agent;
 const Db = @import("db.zig").Db;
+const Kind = @import("db.zig").Kind;
 const Status = @import("db.zig").Status;
 const IpAddress = std.Io.net.IpAddress;
 
@@ -34,8 +35,8 @@ const PublicAgent = struct {
     status: Status,
     /// Whether it runs a shell command, also one in the background.
     shell: bool,
-    /// The only one that aim supports so far.
-    program: []const u8 = "Claude Code",
+    /// The agent program that owns this session.
+    program: []const u8,
     /// Continues the session. Only works in its folder.
     resume_command: []const u8,
     folder: []const u8,
@@ -319,17 +320,20 @@ fn pairDevice(ctx: Ctx, arena: std.mem.Allocator, input: PairInput) !Reply {
 const FolderInput = struct {
     /// An absolute path. It may start with `~`.
     folder: []const u8,
+    /// Agent program to start: "claude" (default) or "agy".
+    program: []const u8 = "",
 };
 
 /// Starts a new agent in tmux.
 fn startAgent(ctx: Ctx, arena: std.mem.Allocator, input: FolderInput) !Reply {
     const folder = try absoluteFolder(ctx, arena, input.folder) orelse return bad_input;
+    const kind: Kind = if (input.program.len > 0) Kind.parse(input.program) orelse return bad_input else .claude;
     if (!folders.isFolder(ctx, folder)) return no_folder;
     std.Io.Dir.cwd().access(ctx.io, folder, .{ .execute = true }) catch return no_folder;
 
     const db = try Db.open(try util.dbPath(arena, ctx.data_dir));
     defer db.close();
-    switch (try lifecycle.start(ctx, arena, db, .{ .blank = .{ .folder = folder, .group = "" } })) {
+    switch (try lifecycle.start(ctx, arena, db, .{ .blank = .{ .folder = folder, .group = "", .kind = kind } })) {
         .ok => |started| return .{ .body = try std.json.Stringify.valueAlloc(arena, .{ .id = started.id }, .{}) },
         .failed => |why| {
             std.log.err("cannot start an agent: {s}", .{why});
@@ -412,7 +416,7 @@ fn stopAgent(ctx: Ctx, arena: std.mem.Allocator, id: []const u8, input: StopInpu
     if (a.status == .ended) return done;
     if (!input.interrupt and try lifecycle.interrupts(ctx, arena, db, a)) return failure(.conflict, "may interrupt work");
     if (try lifecycle.stop(ctx, arena, db, a)) return done;
-    std.log.err("Claude Code could not stop an agent in the background", .{});
+    std.log.err("could not stop an agent in the background", .{});
     return failure(.internal_server_error, "cannot stop");
 }
 
@@ -471,10 +475,11 @@ fn agentsJson(ctx: Ctx, arena: std.mem.Allocator) ![]const u8 {
             .summary = a.summary,
             .status = a.status,
             .shell = a.status != .ended and (util.runsCommand(ctx, arena, a.pid, a.pid_start) orelse false),
-            .resume_command = if (try background.exists(ctx, arena, a.job))
+            .program = a.kind.label(),
+            .resume_command = if (a.kind == .claude and try background.exists(ctx, arena, a.job))
                 try std.fmt.allocPrint(arena, "claude attach {s}", .{a.job})
             else
-                try std.fmt.allocPrint(arena, "claude --resume {s}", .{a.id}),
+                try std.fmt.allocPrint(arena, "{s} --resume {s}", .{ a.kind.program(), a.id }),
             .folder = try shortFolder(arena, a.cwd, home),
             .controllable = try a.target(arena) != null,
             .created = a.created,

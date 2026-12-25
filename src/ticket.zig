@@ -1,5 +1,6 @@
 //! Jira tickets, and the cards that `tprint` prints for them. `tprint` is optional.
 const std = @import("std");
+const db_mod = @import("db.zig");
 const util = @import("util.zig");
 const Ctx = util.Ctx;
 
@@ -31,7 +32,7 @@ pub fn withoutKey(title: []const u8, key: []const u8) []const u8 {
     return std.mem.trimStart(u8, rest, " :-");
 }
 
-pub const Card = struct { key: []const u8, summary: []const u8, note: []const u8, session: []const u8 };
+pub const Card = struct { key: []const u8, summary: []const u8, note: []const u8, session: []const u8, kind: db_mod.Kind = .claude };
 
 /// Queues the card. `tprint` prints each ticket only once, so this can be repeated.
 pub fn print(ctx: Ctx, card: Card) !bool {
@@ -40,7 +41,7 @@ pub fn print(ctx: Ctx, card: Card) !bool {
         program,     "task",
         "--key",     card.key,
         "--summary", card.summary,
-        "--agent",   "Claude",
+        "--agent",   card.kind.shortLabel(),
         "--session", card.session,
     });
     if (card.note.len > 0) try argv.appendSlice(ctx.arena, &.{ "--note", card.note });

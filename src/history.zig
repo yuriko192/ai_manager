@@ -775,6 +775,7 @@ const App = struct {
         };
         if (try a.target(arena)) |target| return app.enterAgent(a.id, target, a.tmux);
         const how = try lifecycle.opening(app.ctx, arena, a) orelse {
+            if (a.kind == .agy) return app.say("This Antigravity agent runs outside tmux and cannot be forked.", .{});
             app.dialog = .{ .fork = util.sessionId(editor.id).? };
             return;
         };
@@ -784,7 +785,7 @@ const App = struct {
     }
 
     fn sayGone(app: *App) void {
-        app.say("The conversation of this agent is gone. Claude Code deleted it, or it ran on another computer.", .{});
+        app.say("The conversation of this agent is gone. It may have been deleted, or it ran on another computer.", .{});
     }
 
     /// Starts Claude in a new tmux session and opens it.
