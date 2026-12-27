@@ -8,6 +8,6 @@
             .hash = "vaxis-0.6.0-BWNV_J8qFAD2t2BNMwydJK7nrtZx8CnHWBuIOmay7UjA",
         },
     },
-    .paths = .{ "build.zig", "build.zig.zon", "src", "skills", "Makefile" },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "skills", "Makefile", "LICENSE" },
     .fingerprint = 0x3168b50efc333bc6,
 }

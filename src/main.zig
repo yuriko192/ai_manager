@@ -6,6 +6,7 @@ const pair = @import("pair.zig");
 const program = @import("program.zig");
 const serve = @import("serve.zig");
 const settings = @import("settings.zig");
+const tprint = @import("tprint.zig");
 const util = @import("util.zig");
 const ui = @import("ui.zig");
 const Db = @import("db.zig").Db;
@@ -17,7 +18,7 @@ const help =
     \\aim: find, open and start AI agents.
     \\
     \\  aim                    Open the TUI
-    \\  aim scan               Open the agent of a printed card: scan its QR code with the camera (macOS)
+    \\  aim scan               Scan the QR code of an agent with the camera, and open that agent (macOS)
     \\  aim history            Show the commits of the jj repository in this folder, and open the agents behind them
     \\  aim list               Print all agents
     \\  aim groups             Print existing groups
@@ -42,8 +43,7 @@ const help =
     \\
     \\  aim register --title <text> [--ticket <key>] [--group <name>] [--summary <text>] [--session <id>]
     \\                         Used by agents to say what they are working on. A Jira ticket becomes the
-    \\                         group, and tprint prints its card if it is installed. Without a ticket,
-    \\                         nothing is printed
+    \\                         group
     \\  aim hooks install [claude|agy] [--yes]
     \\                         Add hooks to Claude Code and/or Antigravity (shows changes first)
     \\  aim hooks uninstall [claude|agy] [--yes]
@@ -64,7 +64,7 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     if (std.mem.eql(u8, cmd, "help") or std.mem.eql(u8, cmd, "--help") or std.mem.eql(u8, cmd, "-h"))
-        return std.Io.File.stdout().writeStreamingAll(init.io, help);
+        return printHelp(try context(init));
 
     const ctx, const db = try open(init);
     defer db.close();
@@ -106,20 +106,24 @@ pub fn main(init: std.process.Init) !void {
                 yes = true;
             } else if (Kind.parse(a)) |k| {
                 if (target != null) {
-                    try std.Io.File.stdout().writeStreamingAll(init.io, help);
+                    try printHelp(ctx);
                     std.process.exit(2);
                 }
                 target = k;
             } else {
-                try std.Io.File.stdout().writeStreamingAll(init.io, help);
+                try printHelp(ctx);
                 std.process.exit(2);
             }
         }
         try settings.change(ctx, target, std.mem.eql(u8, sub, "install"), yes);
     } else {
-        try std.Io.File.stdout().writeStreamingAll(init.io, help);
+        try printHelp(ctx);
         std.process.exit(2);
     }
+}
+
+fn printHelp(ctx: util.Ctx) !void {
+    try ctx.print("{s}{s}", .{ help, if (tprint.available(ctx)) tprint.help else "" });
 }
 
 fn runHook(init: std.process.Init, args: []const [:0]const u8) !void {
@@ -132,18 +136,22 @@ fn runHook(init: std.process.Init, args: []const [:0]const u8) !void {
     try agent.hook(ctx, db, .claude, args[2]);
 }
 
-fn open(init: std.process.Init) !struct { util.Ctx, Db } {
+fn context(init: std.process.Init) !util.Ctx {
     const arena = init.arena.allocator();
-    const ctx: util.Ctx = .{
+    return .{
         .io = init.io,
         .gpa = init.gpa,
         .arena = arena,
         .env = init.environ_map,
         .data_dir = try util.dataDir(arena, init.environ_map),
     };
+}
+
+fn open(init: std.process.Init) !struct { util.Ctx, Db } {
+    const ctx = try context(init);
     // Prompts are stored here, so keep it private to the user.
     _ = try std.Io.Dir.cwd().createDirPathStatus(init.io, ctx.data_dir, .fromMode(0o700));
-    return .{ ctx, try Db.open(try util.dbPath(arena, ctx.data_dir)) };
+    return .{ ctx, try Db.open(try util.dbPath(ctx.arena, ctx.data_dir)) };
 }
 
 test {

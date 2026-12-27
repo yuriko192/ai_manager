@@ -52,3 +52,9 @@ skills:
 	install -m 644 skills/aim/SKILL.md "$(CLAUDE_DIR)/skills/aim/SKILL.md"
 	mkdir -p "$(AGY_CONFIG_DIR)/skills/aim"
 	install -m 644 skills/aim/SKILL.md "$(AGY_CONFIG_DIR)/skills/aim/SKILL.md"
+# Only for users of tprint, which is optional.
+	if command -v tprint >/dev/null; then \
+		mkdir -p "$(CLAUDE_DIR)/skills/aim-tprint" "$(AGY_CONFIG_DIR)/skills/aim-tprint" && \
+		install -m 644 skills/aim-tprint/SKILL.md "$(CLAUDE_DIR)/skills/aim-tprint/SKILL.md" && \
+		install -m 644 skills/aim-tprint/SKILL.md "$(AGY_CONFIG_DIR)/skills/aim-tprint/SKILL.md"; \
+	fi

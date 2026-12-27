@@ -1038,7 +1038,7 @@ const App = struct {
         try app.act(.open);
     }
 
-    /// The session ID in the code of a card, e.g. `claude --resume <id>` or `agy --resume <id>`.
+    /// The session ID in the QR code, e.g. `claude --resume <id>` or `agy --resume <id>`.
     fn sessionId(code: []const u8) ?[36]u8 {
         var s = std.mem.trim(u8, code, " \t\r\n");
         for (resume_prefixes) |prefix| {
@@ -1335,7 +1335,7 @@ const App = struct {
             .remove => .{ "Remove this agent from the list? The conversation itself is not deleted.", "Remove" },
             .fork => .{ "This agent is still running in another terminal, which cannot be moved into tmux. Continue in a copy of the conversation? The original keeps running.", "Open a copy" },
             .regroup => .{ if (app.current() != null) "Move this agent to group:" else "Rename this group to:", "Save" },
-            .scan => .{ "Hold the QR code of a printed card up to the camera.", "" },
+            .scan => .{ "Hold the QR code of an agent up to the camera.", "" },
         };
         const w: u16 = @min(60, win.width - 4);
         const h: u16 = 9;

@@ -25,14 +25,14 @@ Agents register what they are working on. `aim` groups them by project, lets you
 - On Linux: systemd, to run the web server in the background. On macOS, launchd does this
 - SQLite 3, OpenSSL 3 or newer and libqrencode, including their development files
 - [Claude Code](https://claude.com/claude-code) and/or [Antigravity CLI](https://antigravity.google) (`agy`)
-- Optional: `tprint`, to print a card for each Jira ticket, see below
+- Optional: `tprint`, to print cards for tasks, see [below](#extension-printed-cards-with-tprint)
 - Optional: a Nerd Font for the folder icons. Ghostty has them built in.
 
 ## Install
 
 ```sh
 make install         # builds aim, copies it to ~/.local/bin and installs its service
-make skills          # installs the skill that teaches agents to register
+make skills          # installs the skill that teaches agents to register, and one for tprint if you have it
 aim hooks install    # lets Claude Code and/or Antigravity report to aim
 ```
 
@@ -57,7 +57,7 @@ Run `aim`.
 | `r` | Move the agent to another group, or rename the group |
 | `H` | Show the commits of the project of the agent, see [below](#open-the-agent-behind-a-commit). `q` goes back |
 | `y` | Copy the agent's ID, for example for `claude --resume <id>`. The terminal must allow programs to set the clipboard (OSC 52) |
-| `c` | Scan the QR code of a printed card with the camera, and open its agent. Only on macOS |
+| `c` | Scan the QR code of an agent with the camera, and open that agent, see [below](#scan-the-qr-code-of-an-agent). Only on macOS |
 | `x` | Stop the agent, or remove an inactive one from the list. An idle agent with nothing running in the background stops without a question |
 | `Ctrl+x` | Stop all idle agents with nothing running in the background, without a question. Includes agents hidden by the search or a folded group |
 | `q` | Quit. Agents keep running |
@@ -102,7 +102,7 @@ What opening does depends on the agent:
 
 Open the agent to show it in tmux again, with `claude attach`. Until then it has no preview, and other devices cannot control it. Closing that view, for example with `Ctrl+z`, does not stop the agent. **Stop** does.
 
-### Tickets and printed cards
+### Jira tickets
 
 An agent that works on a Jira ticket can register with its key:
 
@@ -112,13 +112,22 @@ aim register --ticket PROJ-123 --title "Fix login timeout"
 
 The ticket becomes the group, so all agents on one ticket are together. A group that you chose by hand stays.
 
-If `tprint` is on your `PATH`, `aim` asks agents to do this, and has `tprint` print a card for each new ticket. The card has a QR code of the agent. Without `tprint`, `aim` does not mention tickets to agents, but `--ticket` still groups them.
+### Scan the QR code of an agent
 
-Without a Jira ticket, an agent only gets a group, and nothing is printed. If you ask the agent for a card, it runs `tprint task --project <group>`, which creates a personal project with a key such as `PSNL-1` and prints its card.
+A QR code with the command that resumes an agent, such as `claude --resume <id>`, opens that agent. Its ID alone works too. You can make one with any QR code program, for example to put it on a note or a ticket. Press `y` in `aim` to copy the ID.
 
-To open the agent of a card, run `aim scan`, or press `c` in `aim`, and hold the card up to the camera. The first time, macOS asks whether your terminal may use the camera. Inside tmux, that is the terminal where the tmux server started.
+Run `aim scan`, or press `c` in `aim`, and hold the code up to the camera. This only works on macOS. The first time, macOS asks whether your terminal may use the camera. Inside tmux, that is the terminal where the tmux server started.
 
 This also works for agents that `aim` does not know yet, such as those from before you installed its hooks. If Claude Code still has the conversation, `aim` adds it to the list and opens it. Otherwise it tells you that the agent does not exist.
+
+### Extension: printed cards with `tprint`
+
+`tprint` is a separate program that prints cards for tasks, with the QR code of the agent. If it is on your `PATH`, `aim` uses it. Otherwise `aim` does not print cards or mention them to agents. After you install `tprint`, run `make skills` again, which then also teaches agents to use it.
+
+- `aim` asks agents to register with their Jira ticket, and has `tprint` print a card for each new ticket.
+- Without a Jira ticket, nothing is printed. If you ask the agent for a card, it runs `tprint task --project <group>`, which creates a personal project with a key such as `PSNL-1` and prints its card.
+
+To use a program of your own, name it `tprint`. For a ticket, `aim` runs `tprint task --key <key> --summary <title> --agent <Claude|Antigravity> --session <id> [--note <text>]`, each time that an agent registers with it. The program has to skip tickets that it already printed. To make its cards work with `aim scan`, see [above](#scan-the-qr-code-of-an-agent).
 
 ### Commits in jj repositories
 
@@ -207,7 +216,7 @@ The conversation must be on this computer. Claude Code deletes conversations aft
 
 ```
 aim                    Open the TUI
-aim scan               Scan the QR code of a printed card and open its agent (macOS)
+aim scan               Scan the QR code of an agent and open that agent (macOS)
 aim history            Show the commits of the jj repository in this folder, and open the agents behind them
 aim list               Print all agents
 aim groups             Print existing groups
@@ -393,7 +402,7 @@ Titles, summaries, folders, the first prompt of each session, and the secrets of
 aim hooks uninstall
 aim stop
 rm ~/.local/bin/aim
-rm -r ~/.claude/skills/aim ~/.gemini/config/skills/aim ~/.local/share/aim
+rm -rf ~/.claude/skills/aim ~/.claude/skills/aim-tprint ~/.gemini/config/skills/aim ~/.gemini/config/skills/aim-tprint ~/.local/share/aim
 ```
 
 Then remove the service. On Linux:
@@ -408,3 +417,7 @@ On macOS:
 rm -r ~/Library/Application\ Support/aim
 rm ~/Library/Logs/aim.log
 ```
+
+## License
+
+This project is licensed under the [Elastic License 2.0](LICENSE).
