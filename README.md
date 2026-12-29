@@ -320,12 +320,13 @@ Status 401 means `wrong time` or `not a paired device`. The second one also appe
 This returns the agents, newest first:
 
 ```json
-{"agents":[{"id":"…","title":"Fix login timeout","group":"login","summary":"Token expiry check is wrong","status":"working","shell":true,"program":"Claude Code","resume_command":"claude --resume …","folder":"~/shop","controllable":true,"created":1798020000,"updated":1798020600}]}
+{"agents":[{"id":"…","title":"Fix login timeout","group":"login","summary":"Token expiry check is wrong","status":"working","shell":true,"program":"Claude Code","resume_command":"claude --resume …","folder":"~/shop","controllable":true,"open_with":"none","created":1798020000,"updated":1798020600}]}
 ```
 
 - `status` is `starting`, `working`, `needs_input`, `idle` or `ended`.
 - `shell` is true while the agent runs a shell command, also one in the background. An idle agent can have one.
 - `id` is the session ID (or Antigravity conversation ID). `resume_command` continues the session, and only works in its `folder`. For a Claude Code agent in the background it is `claude attach …`.
+- `open_with` says how to get a terminal for an agent that has none: `resume`, `fork` or `none`.
 - `controllable` is true for an agent in tmux. The screen and input addresses only work for those.
 - `created` and `updated` are in seconds since 1970.
 - `title` is empty for an agent that did not register, because its title is the start of its prompt. This list never contains prompts.
@@ -364,7 +365,11 @@ This types into the agent. Send one of these:
 
 ### `POST /api/agents/<id>/resume`
 
-This continues an ended agent in a new tmux session, like opening it in `aim`. For an agent that is already in tmux it does nothing. For one that still runs outside tmux, the answer is status 409.
+This continues an ended agent in a new tmux session, like opening it in `aim`. For an agent that is already in tmux it does nothing. For a Claude Code agent in the background it opens a view in tmux. For one that runs in another terminal, the answer is status 409.
+
+### `POST /api/agents/<id>/fork`
+
+This opens a copy of the conversation of a Claude Code agent in tmux and answers with `{"id":"…"}` of the copy. The original keeps running. Use it when `open_with` is `fork`, which means the agent runs in another terminal.
 
 ### `POST /api/agents/<id>/stop`
 

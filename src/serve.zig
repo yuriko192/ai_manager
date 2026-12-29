@@ -42,9 +42,18 @@ const PublicAgent = struct {
     folder: []const u8,
     /// Whether the agent runs in tmux, so that its screen can be shown and typed into.
     controllable: bool,
+    /// How another device can get a terminal for an agent that has none.
+    open_with: OpenWith,
     /// In seconds since 1970.
     created: i64,
     updated: i64,
+};
+
+const OpenWith = enum {
+    none,
+    @"resume",
+    /// It runs in another terminal, so only a copy of the conversation can be opened.
+    fork,
 };
 
 pub fn run(ctx: Ctx, args: []const [:0]const u8) !void {
@@ -235,7 +244,7 @@ fn respond(ctx: Ctx, arena: std.mem.Allocator, request: *std.http.Server.Request
     if (!std.mem.startsWith(u8, path, prefix)) return failure(.not_found, "not found");
     var parts = std.mem.splitScalar(u8, path[prefix.len..], '/');
     const id = parts.first();
-    const action = std.meta.stringToEnum(enum { screen, input, @"resume", stop }, parts.rest()) orelse return failure(.not_found, "not found");
+    const action = std.meta.stringToEnum(enum { screen, input, @"resume", fork, stop }, parts.rest()) orelse return failure(.not_found, "not found");
     switch (action) {
         .screen => {
             if (!reads) return failure(.method_not_allowed, "only GET is allowed");
@@ -253,6 +262,10 @@ fn respond(ctx: Ctx, arena: std.mem.Allocator, request: *std.http.Server.Request
         .@"resume" => {
             if (method != .POST) return failure(.method_not_allowed, "only POST is allowed");
             return resumeAgent(ctx, arena, id);
+        },
+        .fork => {
+            if (method != .POST) return failure(.method_not_allowed, "only POST is allowed");
+            return forkAgent(ctx, arena, id);
         },
         .stop => {
             if (method != .POST) return failure(.method_not_allowed, "only POST is allowed");
@@ -391,13 +404,29 @@ fn resumeAgent(ctx: Ctx, arena: std.mem.Allocator, id: []const u8) !Reply {
     defer db.close();
     const a = try find(ctx, db, arena, id) orelse return no_agent;
     if (try a.target(arena) != null) return done;
-    if (a.status != .ended) return failure(.conflict, "still running outside tmux");
-    const how = (try lifecycle.opening(ctx, arena, a)).?;
+    const how = try lifecycle.opening(ctx, arena, a) orelse return failure(.conflict, "still running outside tmux");
     switch (try lifecycle.start(ctx, arena, db, how)) {
         .ok => return done,
         .failed => |why| {
             std.log.err("cannot resume an agent: {s}", .{why});
             return failure(.internal_server_error, "cannot resume");
+        },
+    }
+}
+
+/// Opens a copy of the conversation in tmux. The original keeps running.
+fn forkAgent(ctx: Ctx, arena: std.mem.Allocator, id: []const u8) !Reply {
+    try changing.lock(ctx.io);
+    defer changing.unlock(ctx.io);
+    const db = try Db.open(try util.dbPath(arena, ctx.data_dir));
+    defer db.close();
+    const a = try find(ctx, db, arena, id) orelse return no_agent;
+    if (a.kind == .agy) return failure(.conflict, "cannot copy");
+    switch (try lifecycle.start(ctx, arena, db, .{ .forked = a })) {
+        .ok => |started| return .{ .body = try std.json.Stringify.valueAlloc(arena, .{ .id = started.id }, .{}) },
+        .failed => |why| {
+            std.log.err("cannot copy an agent: {s}", .{why});
+            return failure(.internal_server_error, "cannot copy");
         },
     }
 }
@@ -468,6 +497,8 @@ fn agentsJson(ctx: Ctx, arena: std.mem.Allocator) ![]const u8 {
     const home = ctx.env.get("HOME") orelse "";
     var out: std.ArrayList(PublicAgent) = .empty;
     for (try ui.load(ctx, db, arena)) |a| {
+        const controllable = try a.target(arena) != null;
+        const in_background = a.kind == .claude and try background.exists(ctx, arena, a.job);
         try out.append(arena, .{
             .id = a.id,
             .title = if (a.registered) a.title else "",
@@ -476,12 +507,20 @@ fn agentsJson(ctx: Ctx, arena: std.mem.Allocator) ![]const u8 {
             .status = a.status,
             .shell = a.status != .ended and (util.runsCommand(ctx, arena, a.pid, a.pid_start) orelse false),
             .program = a.kind.label(),
-            .resume_command = if (a.kind == .claude and try background.exists(ctx, arena, a.job))
+            .resume_command = if (in_background)
                 try std.fmt.allocPrint(arena, "claude attach {s}", .{a.job})
             else
                 try std.fmt.allocPrint(arena, "{s} --resume {s}", .{ a.kind.program(), a.id }),
             .folder = try shortFolder(arena, a.cwd, home),
-            .controllable = try a.target(arena) != null,
+            .controllable = controllable,
+            .open_with = if (controllable)
+                .none
+            else if (in_background or a.status == .ended)
+                .@"resume"
+            else if (a.kind == .claude)
+                .fork
+            else
+                .none,
             .created = a.created,
             .updated = a.updated,
         });
