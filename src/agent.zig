@@ -1,4 +1,4 @@
-//! What agents report: registration, Claude Code, Antigravity and Jcode hook events, and grouping.
+//! What agents report: registration, Claude Code, Antigravity, Jcode and OMP hook events, and grouping.
 const std = @import("std");
 const background = @import("background.zig");
 const conversation = @import("conversation.zig");
@@ -17,10 +17,12 @@ pub fn register(ctx: Ctx, db: Db, args: []const [:0]const u8) !void {
     var group: []const u8 = "";
     var summary: []const u8 = "";
     var key: []const u8 = "";
+    const pi_session = ctx.env.get("PI_SESSION_ID") orelse "";
     var session: []const u8 = ctx.env.get("CLAUDE_CODE_SESSION_ID") orelse
         ctx.env.get("ANTIGRAVITY_CONVERSATION_ID") orelse
         ctx.env.get("JCODE_SESSION_ID") orelse
-        ctx.env.get("JCODE_HOOK_SESSION_ID") orelse "";
+        ctx.env.get("JCODE_HOOK_SESSION_ID") orelse
+        if (pi_session.len > 0) pi_session else "";
     var i: usize = 0;
     while (i < args.len) : (i += 2) {
         if (i + 1 >= args.len) return usage(ctx, "missing value for the last option");
@@ -47,6 +49,8 @@ pub fn register(ctx: Ctx, db: Db, args: []const [:0]const u8) !void {
         .agy
     else if (ctx.env.get("JCODE_SESSION_ID") != null or ctx.env.get("JCODE_HOOK_SESSION_ID") != null)
         .jcode
+    else if (pi_session.len > 0)
+        .omp
     else
         .claude;
 
@@ -242,11 +246,12 @@ fn readHookInput(ctx: Ctx) !std.json.Value {
 }
 
 /// Handles one agent hook call. The caller ignores errors: a hook must never get in the agent's way.
-pub fn hook(ctx: Ctx, db: Db, kind: Kind, name: []const u8) !void {
+pub fn hook(ctx: Ctx, db: Db, kind: Kind, name: []const u8, extra: []const [:0]const u8) !void {
     return switch (kind) {
         .claude => hookClaude(ctx, db, name),
         .agy => hookAgy(ctx, db, name),
         .jcode => hookJcode(ctx, db, name),
+        .omp => hookOmp(ctx, db, name, extra),
     };
 }
 
@@ -461,6 +466,156 @@ fn hookJcode(ctx: Ctx, db: Db, name: []const u8) !void {
         .pre_tool, .session_end => unreachable,
     }
     show(ctx, (try db.get(ctx.arena, id)) orelse return) catch {};
+}
+
+/// Handles one OMP hook call. The extension passes the session, folder and session file as arguments.
+fn hookOmp(ctx: Ctx, db: Db, name: []const u8, extra: []const [:0]const u8) !void {
+    if (extra.len < 3) return;
+    const id: []const u8 = extra[0];
+    const cwd: []const u8 = extra[1];
+    const file: []const u8 = extra[2];
+    if (util.sessionId(id) == null) return;
+    const now = ctx.now();
+
+    if (std.mem.eql(u8, name, "session_end")) {
+        // Drop sessions that were opened and closed without being used.
+        try db.exec("DELETE FROM agents WHERE id=?1 AND prompt='' AND registered=0", .{id});
+        try db.setStatus(id, .ended, now);
+        return;
+    }
+    if (std.mem.eql(u8, name, "tool_call")) {
+        if (extra.len < 5) return;
+        const subagent = std.mem.eql(u8, extra[3], "1");
+        const command: []const u8 = extra[4];
+        if (try guard.objection(ctx, command, cwd, subagent)) |reason| {
+            const answer = .{ .block = true, .reason = reason };
+            try ctx.print("{s}\n", .{try std.json.Stringify.valueAlloc(ctx.arena, answer, .{})});
+            return;
+        }
+        if (try withJjUsername(ctx.arena, id, command)) |wrapped| {
+            const answer = .{ .command = wrapped };
+            try ctx.print("{s}\n", .{try std.json.Stringify.valueAlloc(ctx.arena, answer, .{})});
+        }
+        return;
+    }
+    if (std.mem.eql(u8, name, "needs_input")) {
+        const a = (try db.get(ctx.arena, id)) orelse return;
+        if (a.status == .ended) return;
+        try db.setStatus(id, .needs_input, now);
+        return show(ctx, (try db.get(ctx.arena, id)) orelse return);
+    }
+    if (std.mem.eql(u8, name, "working")) {
+        const a = (try db.get(ctx.arena, id)) orelse return;
+        if (a.status != .needs_input) return;
+        try db.setStatus(id, .working, now);
+        return show(ctx, (try db.get(ctx.arena, id)) orelse return);
+    }
+
+    try db.ensure(id, cwd, .omp, now);
+    const known = (try db.get(ctx.arena, id)) orelse return;
+    if (std.mem.eql(u8, name, "session_start") or known.pid == 0) try locateOmp(ctx, db, id);
+
+    if (std.mem.eql(u8, name, "session_start")) {
+        try db.setTasks(id, 0);
+        try db.setStatus(id, .idle, now);
+        try fillOmpMeta(ctx, db, id, file);
+        try show(ctx, (try db.get(ctx.arena, id)) orelse return);
+    } else if (std.mem.eql(u8, name, "before_agent_start")) {
+        try db.setStatus(id, .working, now);
+        const a = (try db.get(ctx.arena, id)).?;
+        const first = a.prompt.len == 0 and a.title.len == 0;
+        const prompt = if (extra.len >= 4) try util.clean(ctx.arena, extra[3], 2000) else "";
+        if (prompt.len > 0 and prompt[0] != '<' and prompt[0] != '/') {
+            const title = try util.clean(ctx.arena, prompt, 80);
+            try db.exec("UPDATE agents SET prompt=?2 WHERE id=?1 AND prompt=''", .{ id, prompt });
+            try db.exec("UPDATE agents SET title=?2 WHERE id=?1 AND title=''", .{ id, title });
+            try autoGroup(ctx, db, id, prompt);
+        }
+        try fillOmpMeta(ctx, db, id, file);
+        const latest = (try db.get(ctx.arena, id)).?;
+        show(ctx, latest) catch {};
+        if (!latest.registered) {
+            const msg = if (first) try remindText(ctx, .omp) else try remindAgainText(ctx, db);
+            try ctx.print("{s}", .{msg});
+        }
+    } else if (std.mem.eql(u8, name, "agent_start")) {
+        try db.setStatus(id, .working, now);
+        try fillOmpMeta(ctx, db, id, file);
+        try show(ctx, (try db.get(ctx.arena, id)) orelse return);
+    } else if (std.mem.eql(u8, name, "agent_end")) {
+        const cont = extra.len >= 4 and std.mem.eql(u8, extra[3], "1");
+        try db.setTasks(id, if (cont) 1 else 0);
+        try db.setStatus(id, .idle, now);
+        try fillOmpMeta(ctx, db, id, file);
+        try show(ctx, (try db.get(ctx.arena, id)) orelse return);
+    }
+}
+
+/// Gives the agent the title, prompt and folder that OMP stored, once.
+fn fillOmpMeta(ctx: Ctx, db: Db, id: []const u8, file: []const u8) !void {
+    const a = (try db.get(ctx.arena, id)) orelse return;
+    if (a.title.len > 0 and a.prompt.len > 0) return;
+    const meta = (if (file.len > 0)
+        try conversation.ompMetaFromFile(ctx, ctx.arena, id, file)
+    else
+        try conversation.ompMeta(ctx, ctx.arena, id)) orelse return;
+    if (a.cwd.len == 0 and meta.folder.len > 0)
+        try db.exec("UPDATE agents SET cwd=?2 WHERE id=?1 AND cwd=''", .{ id, meta.folder });
+    if (a.prompt.len == 0 and meta.prompt.len > 0)
+        try db.exec("UPDATE agents SET prompt=?2 WHERE id=?1 AND prompt=''", .{ id, meta.prompt });
+    if (a.title.len == 0 and meta.title.len > 0)
+        try db.exec("UPDATE agents SET title=?2 WHERE id=?1 AND title=''", .{ id, meta.title });
+    const text = if (meta.prompt.len > 0) meta.prompt else meta.title;
+    if (text.len > 0 and a.group.len == 0) try autoGroup(ctx, db, id, text);
+}
+
+/// Records which process and tmux pane an OMP session runs in.
+fn locateOmp(ctx: Ctx, db: Db, id: []const u8) !void {
+    var pid: i64 = 0;
+    var start: i64 = 0;
+    var cur: i64 = std.c.getppid();
+    while (cur > 1) {
+        const p = util.proc(ctx, ctx.arena, cur) orelse break;
+        if (std.mem.eql(u8, p.comm, "omp") or std.mem.startsWith(u8, p.comm, "omp-")) {
+            pid = cur;
+            start = p.start;
+            break;
+        }
+        if (p.ppid <= 1 or p.ppid == cur) break;
+        cur = p.ppid;
+    }
+    if (pid == 0) {
+        cur = std.c.getppid();
+        if (util.proc(ctx, ctx.arena, cur)) |p| {
+            pid = cur;
+            start = p.start;
+        }
+    }
+    if (pid == 0) return;
+
+    var session: []const u8 = "";
+    var pane: []const u8 = "";
+    const env_pane = ctx.env.get("TMUX_PANE") orelse "";
+    const want = ctx.env.get("AIM_SESSION") orelse "";
+    if (env_pane.len > 0) {
+        if (std.mem.indexOf(u8, ctx.env.get("TMUX") orelse "", "/default,") != null) pane = env_pane;
+        if (want.len > 0) for (tmux.panes(ctx, ctx.arena)) |tp| {
+            if (!tp.dead and tp.pid == pid and std.mem.eql(u8, tp.session, want)) session = want;
+        };
+    }
+    try db.exec("UPDATE agents SET pid=?2, pid_start=?3, tmux=?4, pane=?5, job='' WHERE id=?1", .{ id, pid, start, session, pane });
+    if (session.len == 0) return;
+
+    // `omp --fork` picks a new session ID, so adopt the placeholder row that `aim` created for this tmux session.
+    for (try db.list(ctx.arena)) |row| {
+        if (!std.mem.eql(u8, row.tmux, session) or std.mem.eql(u8, row.id, id)) continue;
+        if (row.status == .starting and !row.registered) {
+            try db.takeOver(id, row.id, false);
+            try db.exec("UPDATE agents SET created=o.created FROM agents o WHERE agents.id=?1 AND o.id=?2", .{ id, row.id });
+            try db.remove(row.id);
+        }
+    }
+    try db.exec("UPDATE agents SET tmux='', pane='' WHERE tmux=?1 AND id<>?2", .{ session, id });
 }
 
 /// Stops a shell command that would commit the work of others.

@@ -1,4 +1,4 @@
-//! Finds conversations of Claude Code, Antigravity and Jcode that never reported to aim, for example from before hooks were installed.
+//! Finds conversations of Claude Code, Antigravity, Jcode and OMP that never reported to aim, for example from before hooks were installed.
 //!
 //! The files read here are not a documented interface. When they look different, the conversation counts as missing.
 const std = @import("std");
@@ -26,6 +26,7 @@ pub fn import(ctx: Ctx, arena: Allocator, db: Db, id: []const u8) !bool {
     try db.ensure(id, c.folder, c.kind, c.updated);
     try db.exec("UPDATE agents SET title=?2, prompt=?3, status='ended' WHERE id=?1", .{ id, c.title, c.prompt });
 
+    if (c.kind == .omp) return true;
     if (c.kind == .jcode) {
         if (try jcodeClients(ctx, arena, id)) |clients| for (clients) |pid| {
             const p = util.proc(ctx, arena, pid) orelse continue;
@@ -44,7 +45,7 @@ pub fn import(ctx: Ctx, arena: Allocator, db: Db, id: []const u8) !bool {
 
 /// Null if it is not on this computer.
 pub fn find(ctx: Ctx, arena: Allocator, id: []const u8) !?Conversation {
-    return try findClaude(ctx, arena, id) orelse try findAgy(ctx, arena, id) orelse try jcodeMeta(ctx, arena, id);
+    return try findClaude(ctx, arena, id) orelse try findAgy(ctx, arena, id) orelse try jcodeMeta(ctx, arena, id) orelse try ompMeta(ctx, arena, id);
 }
 
 /// The title, start of the first prompt and folder of a Jcode session, from its file.
@@ -83,6 +84,83 @@ pub fn jcodeMeta(ctx: Ctx, arena: Allocator, id: []const u8) !?Conversation {
     if (title.len == 0) title = prompt;
     return .{
         .kind = .jcode,
+        .folder = if (folder.len > 0) folder else std.process.currentPathAlloc(ctx.io, arena) catch return null,
+        .title = try util.clean(arena, title, 120),
+        .prompt = try util.clean(arena, prompt, 2000),
+        .updated = stat.mtime.toSeconds(),
+    };
+}
+
+/// The title, start of the first prompt and folder of an OMP session, from its file.
+pub fn ompMeta(ctx: Ctx, arena: Allocator, id: []const u8) !?Conversation {
+    if (util.sessionId(id) == null) return null;
+    const root = std.fs.path.join(arena, &.{ ctx.ompDir(arena) catch return null, "sessions" }) catch return null;
+    var dir = std.Io.Dir.cwd().openDir(ctx.io, root, .{ .iterate = true }) catch return null;
+    defer dir.close(ctx.io);
+    const suffix = try std.fmt.allocPrint(arena, "{s}.jsonl", .{id});
+    var it = dir.iterate();
+    while (try it.next(ctx.io)) |entry| {
+        if (entry.kind != .directory) continue;
+        const sub_path = try std.fs.path.join(arena, &.{ root, entry.name });
+        var sub = std.Io.Dir.cwd().openDir(ctx.io, sub_path, .{ .iterate = true }) catch continue;
+        defer sub.close(ctx.io);
+        var files = sub.iterate();
+        while (try files.next(ctx.io)) |file| {
+            if (!std.mem.endsWith(u8, file.name, suffix)) continue;
+            if (file.name.len > suffix.len and file.name[file.name.len - suffix.len - 1] != '_') continue;
+            const path = try std.fs.path.join(arena, &.{ sub_path, file.name });
+            if (try ompMetaFromFile(ctx, arena, id, path)) |c| return c;
+        }
+    }
+    return null;
+}
+
+/// Reads the title, folder and first prompt of an OMP session file. Null if it is not the session `id`.
+pub fn ompMetaFromFile(ctx: Ctx, arena: Allocator, id: []const u8, path: []const u8) !?Conversation {
+    var file = std.Io.Dir.cwd().openFile(ctx.io, path, .{}) catch return null;
+    defer file.close(ctx.io);
+    const stat = try file.stat(ctx.io);
+    const buf = try arena.alloc(u8, part_size);
+    const part = buf[0..try file.readPositionalAll(ctx.io, buf, 0)];
+    var folder: []const u8 = "";
+    var title: []const u8 = "";
+    var prompt: []const u8 = "";
+    var found_session = false;
+    var lines = std.mem.splitScalar(u8, part, '\n');
+    while (lines.next()) |line| {
+        const root = std.json.parseFromSliceLeaky(std.json.Value, arena, line, .{ .allocate = .alloc_always }) catch continue;
+        if (root != .object) continue;
+        const entry_type = jsonString(root, "type");
+        if (std.mem.eql(u8, entry_type, "session")) {
+            const session_id = jsonString(root, "id");
+            if (!std.mem.eql(u8, session_id, id)) return null;
+            found_session = true;
+            folder = jsonString(root, "cwd");
+            continue;
+        }
+        if (std.mem.eql(u8, entry_type, "title") or std.mem.eql(u8, entry_type, "title_change")) {
+            const t = jsonString(root, "title");
+            if (t.len > 0) title = t;
+            continue;
+        }
+        if (prompt.len > 0 or !std.mem.eql(u8, entry_type, "message")) continue;
+        const message = root.object.get("message") orelse continue;
+        if (!std.mem.eql(u8, jsonString(message, "role"), "user")) continue;
+        const content = if (message == .object) message.object.get("content") orelse continue else continue;
+        if (content != .array) continue;
+        for (content.array.items) |part_value| {
+            if (!std.mem.eql(u8, jsonString(part_value, "type"), "text")) continue;
+            const text = try stripReminders(arena, jsonString(part_value, "text"));
+            if (text.len > 0) {
+                prompt = text;
+                break;
+            }
+        }
+    }
+    if (!found_session) return null;
+    if (title.len == 0) title = prompt;
+    return .{
+        .kind = .omp,
         .folder = if (folder.len > 0) folder else std.process.currentPathAlloc(ctx.io, arena) catch return null,
         .title = try util.clean(arena, title, 120),
         .prompt = try util.clean(arena, prompt, 2000),
@@ -317,6 +395,38 @@ test "import finds the folder, title and process of a conversation" {
 
     try testing.expect(!try import(ctx, arena, db, missing));
     try testing.expectEqual(null, try db.get(arena, missing));
+}
+
+test "ompMeta reads folder, title and first prompt from a session file" {
+    const testing = std.testing;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = testing.io;
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = path_buf[0..try tmp.dir.realPath(io, &path_buf)];
+    var env: std.process.Environ.Map = .init(arena);
+    try env.put("HOME", root);
+    try env.put("PI_CODING_AGENT_DIR", root);
+    const ctx: Ctx = .{ .io = io, .gpa = testing.allocator, .arena = arena, .env = &env, .data_dir = root };
+
+    const id = "01a2c2be-62ee-7296-bf0d-c94900009ff4";
+    try tmp.dir.createDirPath(io, "sessions/-shop");
+    const path = "sessions/-shop/2026-12-29T16-59-46-798Z_" ++ id ++ ".jsonl";
+    try tmp.dir.writeFile(io, .{ .sub_path = path, .data =
+        \\{"type":"title","v":1,"title":"","updatedAt":"2026-12-29T16:59:46.798Z"}
+        \\{"type":"session","version":3,"id":"01a2c2be-62ee-7296-bf0d-c94900009ff4","cwd":"/my/shop"}
+        \\{"type":"message","message":{"role":"user","content":[{"type":"text","text":"<system-reminder>context</system-reminder>add support for omp"}]}}
+        \\{"type":"title_change","title":"Add support for omp"}
+        \\
+    });
+    const meta = (try ompMeta(ctx, arena, id)).?;
+    try testing.expectEqual(db_mod.Kind.omp, meta.kind);
+    try testing.expectEqualStrings("/my/shop", meta.folder);
+    try testing.expectEqualStrings("Add support for omp", meta.title);
+    try testing.expectEqualStrings("add support for omp", meta.prompt);
 }
 
 test "jcodeMeta reads folder, title and the first real prompt from a session" {

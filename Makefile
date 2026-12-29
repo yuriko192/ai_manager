@@ -4,6 +4,7 @@ PORT ?= 6969
 CLAUDE_DIR ?= $(if $(CLAUDE_CONFIG_DIR),$(CLAUDE_CONFIG_DIR),$(HOME)/.claude)
 AGY_CONFIG_DIR ?= $(HOME)/.gemini/config
 JCODE_DIR ?= $(HOME)/.jcode
+OMP_DIR ?= $(if $(PI_CODING_AGENT_DIR),$(PI_CODING_AGENT_DIR),$(HOME)/.omp/agent)
 OS := $(shell uname)
 PLIST = $(DESTDIR)$(HOME)/Library/Application Support/aim/aim.plist
 
@@ -55,10 +56,13 @@ skills:
 	install -m 644 skills/aim/SKILL.md "$(AGY_CONFIG_DIR)/skills/aim/SKILL.md"
 	mkdir -p "$(JCODE_DIR)/skills/aim"
 	install -m 644 skills/aim/SKILL.md "$(JCODE_DIR)/skills/aim/SKILL.md"
+	mkdir -p "$(OMP_DIR)/skills/aim"
+	install -m 644 skills/aim/SKILL.md "$(OMP_DIR)/skills/aim/SKILL.md"
 # Only for users of tprint, which is optional.
 	if command -v tprint >/dev/null; then \
-		mkdir -p "$(CLAUDE_DIR)/skills/aim-tprint" "$(AGY_CONFIG_DIR)/skills/aim-tprint" "$(JCODE_DIR)/skills/aim-tprint" && \
+		mkdir -p "$(CLAUDE_DIR)/skills/aim-tprint" "$(AGY_CONFIG_DIR)/skills/aim-tprint" "$(JCODE_DIR)/skills/aim-tprint" "$(OMP_DIR)/skills/aim-tprint" && \
 		install -m 644 skills/aim-tprint/SKILL.md "$(CLAUDE_DIR)/skills/aim-tprint/SKILL.md" && \
 		install -m 644 skills/aim-tprint/SKILL.md "$(AGY_CONFIG_DIR)/skills/aim-tprint/SKILL.md" && \
-		install -m 644 skills/aim-tprint/SKILL.md "$(JCODE_DIR)/skills/aim-tprint/SKILL.md"; \
+		install -m 644 skills/aim-tprint/SKILL.md "$(JCODE_DIR)/skills/aim-tprint/SKILL.md" && \
+		install -m 644 skills/aim-tprint/SKILL.md "$(OMP_DIR)/skills/aim-tprint/SKILL.md"; \
 	fi

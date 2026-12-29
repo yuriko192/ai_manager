@@ -29,6 +29,8 @@ const help =
     \\                         Takes the options of agy
     \\  aim jcode [...]        Start Jcode so that aim and other devices can control it.
     \\                         Takes the options of jcode
+    \\  aim omp [...]          Start OMP so that aim and other devices can control it.
+    \\                         Takes the options of omp
     \\
     \\  aim start              Let other devices control the agents: start the web server in the background.
     \\                         It then also starts at every login, until aim stop
@@ -46,11 +48,11 @@ const help =
     \\  aim register --title <text> [--ticket <key>] [--group <name>] [--summary <text>] [--session <id>]
     \\                         Used by agents to say what they are working on. A Jira ticket becomes the
     \\                         group
-    \\  aim hooks install [claude|agy|jcode] [--yes]
-    \\                         Add hooks to Claude Code, Antigravity and/or Jcode (shows changes first)
-    \\  aim hooks uninstall [claude|agy|jcode] [--yes]
+    \\  aim hooks install [claude|agy|jcode|omp] [--yes]
+    \\                         Add hooks to Claude Code, Antigravity, Jcode and/or OMP (shows changes first)
+    \\  aim hooks uninstall [claude|agy|jcode|omp] [--yes]
     \\                         Remove them
-    \\  aim hook [claude|agy|jcode] <event>
+    \\  aim hook [claude|agy|jcode|omp] <event>
     \\                         Used by the hooks
     \\  aim pick <client> <session>
     \\                         Used by the button for all agents in the tmux status bar
@@ -94,6 +96,8 @@ pub fn main(init: std.process.Init) !void {
         try program.run(ctx, .agy, args[2..]);
     } else if (std.mem.eql(u8, cmd, "jcode")) {
         try program.run(ctx, .jcode, args[2..]);
+    } else if (std.mem.eql(u8, cmd, "omp")) {
+        try program.run(ctx, .omp, args[2..]);
     } else if (std.mem.eql(u8, cmd, "pair")) {
         try pair.run(ctx, db, args[2..]);
     } else if (std.mem.eql(u8, cmd, "devices")) {
@@ -135,9 +139,9 @@ fn runHook(init: std.process.Init, args: []const [:0]const u8) !void {
     const ctx, const db = try open(init);
     defer db.close();
     if (args.len >= 4) if (Kind.parse(args[2])) |kind| {
-        return agent.hook(ctx, db, kind, args[3]);
+        return agent.hook(ctx, db, kind, args[3], args[4..]);
     };
-    try agent.hook(ctx, db, .claude, args[2]);
+    try agent.hook(ctx, db, .claude, args[2], args[3..]);
 }
 
 fn context(init: std.process.Init) !util.Ctx {

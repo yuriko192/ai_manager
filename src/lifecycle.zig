@@ -27,7 +27,7 @@ pub fn stop(ctx: Ctx, arena: Allocator, db: Db, a: Agent) !bool {
     if (a.tmux.len > 0) {
         const session = try std.fmt.allocPrint(arena, "={s}", .{a.tmux});
         _ = try tmux.run(ctx, arena, &.{ "kill-session", "-t", session });
-    } else if (a.kind == .claude and util.alive(ctx, arena, a.pid, a.pid_start)) {
+    } else if ((a.kind == .claude or a.kind == .omp) and util.alive(ctx, arena, a.pid, a.pid_start)) {
         try std.posix.kill(@intCast(a.pid), .TERM);
     }
     try db.setStatus(a.id, .ended, ctx.now());
@@ -89,7 +89,7 @@ pub fn start(ctx: Ctx, arena: Allocator, db: Db, how: Start) !Started {
     if (how == .forked) switch (kind) {
         .agy => return .{ .failed = "Antigravity cannot open a copy of a running session." },
         .jcode => return .{ .failed = "Jcode cannot open a copy of a running session." },
-        .claude => {},
+        .claude, .omp => {},
     };
 
     const id = switch (how) {
@@ -121,6 +121,12 @@ pub fn start(ctx: Ctx, arena: Allocator, db: Db, how: Start) !Started {
             .blank => &.{bin},
             .resumed => &.{ bin, "--resume", id },
             .forked, .attached => unreachable,
+        },
+        .omp => switch (how) {
+            .blank => &.{ bin, "--session-id", id },
+            .resumed => &.{ bin, "--resume", id },
+            .forked => |a| &.{ bin, "--fork", a.id },
+            .attached => unreachable,
         },
     };
     const session = try tmux.newName(ctx, arena);

@@ -333,7 +333,7 @@ fn pairDevice(ctx: Ctx, arena: std.mem.Allocator, input: PairInput) !Reply {
 const FolderInput = struct {
     /// An absolute path. It may start with `~`.
     folder: []const u8,
-    /// Agent program to start: "claude" (default), "agy" or "jcode".
+    /// Agent program to start: "claude" (default), "agy", "jcode" or "omp".
     program: []const u8 = "",
 };
 
@@ -517,7 +517,7 @@ fn agentsJson(ctx: Ctx, arena: std.mem.Allocator) ![]const u8 {
                 .none
             else if (in_background or a.status == .ended or a.kind == .jcode)
                 .@"resume"
-            else if (a.kind == .claude)
+            else if (a.kind == .claude or a.kind == .omp)
                 .fork
             else
                 .none,

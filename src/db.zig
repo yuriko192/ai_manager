@@ -51,12 +51,14 @@ pub const Kind = enum {
     claude,
     agy,
     jcode,
+    omp,
 
     pub fn label(k: Kind) []const u8 {
         return switch (k) {
             .claude => "Claude Code",
             .agy => "Antigravity",
             .jcode => "Jcode",
+            .omp => "OMP",
         };
     }
 
@@ -65,6 +67,7 @@ pub const Kind = enum {
             .claude => "Claude",
             .agy => "Antigravity",
             .jcode => "Jcode",
+            .omp => "OMP",
         };
     }
 
@@ -73,6 +76,7 @@ pub const Kind = enum {
             .claude => "claude",
             .agy => "agy",
             .jcode => "jcode",
+            .omp => "omp",
         };
     }
 
@@ -80,6 +84,7 @@ pub const Kind = enum {
         if (std.ascii.eqlIgnoreCase(s, "claude") or std.ascii.eqlIgnoreCase(s, "claude code")) return .claude;
         if (std.ascii.eqlIgnoreCase(s, "agy") or std.ascii.eqlIgnoreCase(s, "antigravity")) return .agy;
         if (std.ascii.eqlIgnoreCase(s, "jcode")) return .jcode;
+        if (std.ascii.eqlIgnoreCase(s, "omp") or std.ascii.eqlIgnoreCase(s, "oh my pi")) return .omp;
         return null;
     }
 };

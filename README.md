@@ -24,7 +24,7 @@ Agents register what they are working on. `aim` groups them by project, lets you
 - tmux (tested with 3.8a)
 - On Linux: systemd, to run the web server in the background. On macOS, launchd does this
 - SQLite 3, OpenSSL 3 or newer and libqrencode, including their development files
-- [Claude Code](https://claude.com/claude-code), [Antigravity CLI](https://antigravity.google) (`agy`) and/or Jcode (`jcode`)
+- [Claude Code](https://claude.com/claude-code), [Antigravity CLI](https://antigravity.google) (`agy`), Jcode (`jcode`) and/or OMP (`omp`)
 - Optional: `tprint`, to print cards for tasks, see [below](#extension-printed-cards-with-tprint)
 - Optional: a Nerd Font for the folder icons. Ghostty has them built in.
 
@@ -33,10 +33,10 @@ Agents register what they are working on. `aim` groups them by project, lets you
 ```sh
 make install         # builds aim, copies it to ~/.local/bin and installs its service
 make skills          # installs the skill that teaches agents to register, and one for tprint if you have it
-aim hooks install    # lets Claude Code, Antigravity and/or Jcode report to aim
+aim hooks install    # lets Claude Code, Antigravity, Jcode and/or OMP report to aim
 ```
 
-`aim hooks install` installs hooks for every detected agent CLI (pass `claude`, `agy` or `jcode` to pick one). For Claude Code it updates `settings.json`; for Antigravity it updates `~/.gemini/config/hooks.json` and adds the `aim register` allow rule to `~/.gemini/antigravity-cli/settings.json`; for Jcode it updates the `[hooks]` table of `~/.jcode/config.toml`. It shows each change, asks before writing, and makes a backup. Add `--yes` to skip the question. Your other hooks and settings are kept.
+`aim hooks install` installs hooks for every detected agent CLI (pass `claude`, `agy`, `jcode` or `omp` to pick one). For Claude Code it updates `settings.json`; for Antigravity it updates `~/.gemini/config/hooks.json` and adds the `aim register` allow rule to `~/.gemini/antigravity-cli/settings.json`; for Jcode it updates the `[hooks]` table of `~/.jcode/config.toml`; for OMP it writes the extension `~/.omp/agent/extensions/aim.js`. It shows each change, asks before writing, and makes a backup. Add `--yes` to skip the question. Your other hooks and settings are kept.
 
 Use `make install PREFIX=/some/path` to install somewhere else. `make run` builds and opens the TUI without installing.
 
@@ -70,15 +70,16 @@ The mouse works too: click to select, double-click to open, scroll the list or t
 
 ### Start an agent from a shell
 
-`aim claude`, `aim agy` and `aim jcode` start Claude Code, Antigravity CLI and Jcode in the current folder, inside tmux, and take the options of `claude`, `agy` and `jcode` (`aim agy` passes `--no-server` unless `--server` is given, so each session stays inside tmux). Only agents in tmux can be opened from `aim` and controlled from other devices. To always use them, add these lines to your shell's configuration. `make install` reminds you if one is missing:
+`aim claude`, `aim agy`, `aim jcode` and `aim omp` start Claude Code, Antigravity CLI, Jcode and OMP in the current folder, inside tmux, and take the options of `claude`, `agy`, `jcode` and `omp` (`aim agy` passes `--no-server` unless `--server` is given, so each session stays inside tmux). Only agents in tmux can be opened from `aim` and controlled from other devices. To always use them, add these lines to your shell's configuration. `make install` reminds you if one is missing:
 
 ```sh
 alias claude='aim claude'
 alias agy='aim agy'
 alias jcode='aim jcode'
+alias omp='aim omp'
 ```
 
-Scripts and commands such as `claude -p`, `claude mcp`, `agy -p`, `agy models`, `jcode run` and `jcode model list` still run without tmux.
+Scripts and commands such as `claude -p`, `claude mcp`, `agy -p`, `agy models`, `jcode run`, `jcode model list`, `omp -p` and `omp models` still run without tmux.
 
 ### Switch between agents
 
@@ -130,7 +131,7 @@ This also works for agents that `aim` does not know yet, such as those from befo
 - `aim` asks agents to register with their Jira ticket, and has `tprint` print a card for each new ticket.
 - Without a Jira ticket, nothing is printed. If you ask the agent for a card, it runs `tprint task --project <group>`, which creates a personal project with a key such as `PSNL-1` and prints its card.
 
-To use a program of your own, name it `tprint`. For a ticket, `aim` runs `tprint task --key <key> --summary <title> --agent <Claude|Antigravity|Jcode> --session <id> [--note <text>]`, each time that an agent registers with it. The program has to skip tickets that it already printed. To make its cards work with `aim scan`, see [above](#scan-the-qr-code-of-an-agent).
+To use a program of your own, name it `tprint`. For a ticket, `aim` runs `tprint task --key <key> --summary <title> --agent <Claude|Antigravity|Jcode|OMP> --session <id> [--note <text>]`, each time that an agent registers with it. The program has to skip tickets that it already printed. To make its cards work with `aim scan`, see [above](#scan-the-qr-code-of-an-agent).
 
 ### Commits in jj repositories
 
@@ -226,6 +227,7 @@ aim groups             Print existing groups
 aim claude [...]       Start Claude Code in tmux. Takes the options of Claude Code
 aim agy [...]          Start Antigravity CLI in tmux. Takes the options of agy
 aim jcode [...]        Start Jcode in tmux. Takes the options of jcode
+aim omp [...]          Start OMP in tmux. Takes the options of omp
 aim start              Start the web server in the background, and at every login
 aim stop               Stop it, and no longer start it at login
 aim restart            Stop it and start it again
@@ -238,9 +240,9 @@ aim pair [--host <name or IP address>] [--port <number>]
 aim devices            Print the paired devices
 aim unpair <number>    Lock out a device
 aim register --title <text> [--ticket <key>] [--group <name>] [--summary <text>] [--session <id>]
-aim hooks install [claude|agy|jcode] [--yes]
-                       Add hooks to Claude Code, Antigravity and/or Jcode
-aim hooks uninstall [claude|agy|jcode] [--yes]
+aim hooks install [claude|agy|jcode|omp] [--yes]
+                       Add hooks to Claude Code, Antigravity, Jcode and/or OMP
+aim hooks uninstall [claude|agy|jcode|omp] [--yes]
                        Remove them
 ```
 
@@ -329,7 +331,7 @@ This returns the agents, newest first:
 
 - `status` is `starting`, `working`, `needs_input`, `idle` or `ended`.
 - `shell` is true while the agent runs a shell command, also one in the background. An idle agent can have one.
-- `id` is the session ID (Claude Code, Antigravity conversation ID or Jcode session ID). `resume_command` continues the session, and only works in its `folder`. For a Claude Code agent in the background it is `claude attach …`.
+- `id` is the session ID (Claude Code, Antigravity conversation ID, Jcode session ID or OMP session ID). `resume_command` continues the session, and only works in its `folder`. For a Claude Code agent in the background it is `claude attach …`.
 - `open_with` says how to get a terminal for an agent that has none: `resume`, `fork` or `none`.
 - `controllable` is true for an agent in tmux. The screen and input addresses only work for those.
 - `created` and `updated` are in seconds since 1970.
@@ -337,7 +339,7 @@ This returns the agents, newest first:
 
 ### `POST /api/agents`
 
-This starts a new agent in tmux, in the folder that you send as `{"folder":"~/shop"}` (optionally add `"program":"agy"` or `"program":"jcode"`; defaults to `"claude"`). The path must start with `/` or `~`. The answer is the ID of the agent, as `{"id":"…"}`. If the folder does not exist or cannot be used, the answer is status 404. Do not repeat a request that got no answer, because it may have started an agent.
+This starts a new agent in tmux, in the folder that you send as `{"folder":"~/shop"}` (optionally add `"program":"agy"`, `"jcode"` or `"omp"`; defaults to `"claude"`). The path must start with `/` or `~`. The answer is the ID of the agent, as `{"id":"…"}`. If the folder does not exist or cannot be used, the answer is status 404. Do not repeat a request that got no answer, because it may have started an agent.
 
 ### `GET /api/folders?path=<path>`
 
@@ -397,7 +399,7 @@ Use `make install HOST=127.0.0.1` to keep the server on this computer. `PORT` ch
 ## How it works
 
 - **Registration:** hooks remind each agent to run `aim register` when it gets a task. The agent uses the name of its project as the group. An agent that you start in the folder of the selected agent begins in the same group. Sessions that do not register are titled with their first prompt and grouped by similar wording within the same folder.
-- **Status:** Claude Code, Antigravity and Jcode hooks report when an agent is working, needs input, is idle or has ended. Jcode has no needs-input signal yet.
+- **Status:** Claude Code, Antigravity, Jcode and OMP hooks report when an agent is working, needs input, is idle or has ended. Jcode has no needs-input signal yet.
 - **tmux:** agents run in your normal tmux server with your own config. `aim` changes no config files. Its sessions have their own status bar, and use a separate key table, so global bindings such as `Ctrl+h` reach the agent and still work everywhere else.
 - **Server-wide tmux settings:** for keys such as `Shift+Enter`, `aim` turns on `extended-keys` and may add an entry to `terminal-features`. tmux has no per-session version of these. They last until the tmux server stops.
 
@@ -411,7 +413,7 @@ Titles, summaries, folders, the first prompt of each session, and the secrets of
 aim hooks uninstall
 aim stop
 rm ~/.local/bin/aim
-rm -rf ~/.claude/skills/aim ~/.claude/skills/aim-tprint ~/.gemini/config/skills/aim ~/.gemini/config/skills/aim-tprint ~/.jcode/skills/aim ~/.jcode/skills/aim-tprint ~/.local/share/aim
+rm -rf ~/.claude/skills/aim ~/.claude/skills/aim-tprint ~/.gemini/config/skills/aim ~/.gemini/config/skills/aim-tprint ~/.jcode/skills/aim ~/.jcode/skills/aim-tprint ~/.omp/agent/skills/aim ~/.omp/agent/skills/aim-tprint ~/.local/share/aim
 ```
 
 Then remove the service. On Linux:

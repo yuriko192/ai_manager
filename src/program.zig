@@ -126,17 +126,41 @@ fn isConversation(ctx: Ctx, kind: Kind, args: []const [:0]const u8) !bool {
             }
             if (args.len > 0 and args[0].len > 0 and args[0][0] != '-') {
                 for ([_][]const u8{
-                    "account",         "acp",            "ambient",     "api-bridge",
-                    "auth",            "auth-test",      "browser",     "cloud",
-                    "companion",       "connect",        "debug",       "dictate",
-                    "help",            "login",          "mcp",         "memory",
-                    "menubar",         "mobile",         "model",       "pair",
-                    "permissions",     "provider",       "provider-doctor",
-                    "provider-test-coverage",            "repl",        "replay",
-                    "restart",         "run",            "self-dev",    "serve",
-                    "server",          "session",        "setup-hotkey", "setup-launcher",
-                    "telemetry",       "transcript",     "update",      "usage",
-                    "version",
+                    "account",      "acp",            "ambient",         "api-bridge",
+                    "auth",         "auth-test",      "browser",         "cloud",
+                    "companion",    "connect",        "debug",           "dictate",
+                    "help",         "login",          "mcp",             "memory",
+                    "menubar",      "mobile",         "model",           "pair",
+                    "permissions",  "provider",       "provider-doctor", "provider-test-coverage",
+                    "repl",         "replay",         "restart",         "run",
+                    "self-dev",     "serve",          "server",          "session",
+                    "setup-hotkey", "setup-launcher", "telemetry",       "transcript",
+                    "update",       "usage",          "version",
+                }) |sub|
+                    if (std.mem.eql(u8, args[0], sub)) return false;
+            }
+            return true;
+        },
+        .omp => {
+            for (args) |arg| {
+                for ([_][]const u8{ "-p", "--print", "-h", "--help", "-v", "--version", "--export" }) |option|
+                    if (std.mem.eql(u8, arg, option)) return false;
+            }
+            if (args.len > 0 and args[0].len > 0 and args[0][0] != '-') {
+                for ([_][]const u8{
+                    "acp",          "agents",     "anonymize",     "auth",          "auth-broker",
+                    "auth-gateway", "bash",       "bench",         "browser-relay", "cleanse",
+                    "clip",         "collab",     "commit",        "completions",   "compress",
+                    "config",       "debug",      "dry-balance",   "find",          "gallery",
+                    "gc",           "git",        "grep",          "grievances",    "if-bench",
+                    "images",       "install",    "join",          "login",         "models",
+                    "mv",           "play",       "plugin",        "predict",       "ps",
+                    "read",         "render",     "render-system", "say",           "search",
+                    "secrets",      "session",    "setup",         "sh",            "share",
+                    "shell",        "size-bench", "skill",         "spot",          "ssh",
+                    "stats",        "stream",     "tiny-models",   "token",         "toks",
+                    "ttsr",         "update",     "usage",         "wm-bench",      "worktree",
+                    "zsh",
                 }) |sub|
                     if (std.mem.eql(u8, args[0], sub)) return false;
             }

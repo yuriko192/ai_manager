@@ -45,6 +45,11 @@ pub const Ctx = struct {
         if (ctx.env.get("JCODE_HOME")) |d| if (d.len > 0) return d;
         return std.fs.path.join(arena, &.{ try ctx.home(), ".jcode" });
     }
+
+    pub fn ompDir(ctx: Ctx, arena: std.mem.Allocator) ![]const u8 {
+        if (ctx.env.get("PI_CODING_AGENT_DIR")) |d| if (d.len > 0) return d;
+        return std.fs.path.join(arena, &.{ try ctx.home(), ".omp", "agent" });
+    }
 };
 
 pub fn dataDir(arena: std.mem.Allocator, env: *std.process.Environ.Map) ![]const u8 {

@@ -78,7 +78,7 @@ const statusStyle = look.statusStyle;
 const ageText = look.ageText;
 const double_click_ms = look.double_click_ms;
 const scan_timeout_s = 30;
-const resume_prefixes = [_][]const u8{ "claude --resume ", "agy --resume ", "agy --conversation ", "jcode --resume " };
+const resume_prefixes = [_][]const u8{ "claude --resume ", "agy --resume ", "agy --conversation ", "jcode --resume ", "omp --resume " };
 /// Nerd Font icons. Ghostty has them built in; other terminals need such a font.
 const folder_icon = "\u{f07b} ";
 
@@ -86,7 +86,8 @@ fn nextKind(k: Kind) Kind {
     return switch (k) {
         .claude => .agy,
         .agy => .jcode,
-        .jcode => .claude,
+        .jcode => .omp,
+        .omp => .claude,
     };
 }
 const open_folder_icon = "\u{f07c} ";
@@ -894,6 +895,7 @@ const App = struct {
                     if ((program.find(app.ctx, arena, .claude) catch null) != null) break :blk .claude;
                     if ((program.find(app.ctx, arena, .agy) catch null) != null) break :blk .agy;
                     if ((program.find(app.ctx, arena, .jcode) catch null) != null) break :blk .jcode;
+                    if ((program.find(app.ctx, arena, .omp) catch null) != null) break :blk .omp;
                     break :blk .claude;
                 };
                 app.dialog = .new;
@@ -1369,7 +1371,7 @@ const App = struct {
         const on: vaxis.Style = .{ .fg = accent, .bold = true };
         const agent_row = inner.child(.{ .height = 1 });
         var ax = text(agent_row, 0, 1, "Agent: ", dim);
-        for ([_]Kind{ .claude, .agy, .jcode }) |k| {
+        for ([_]Kind{ .claude, .agy, .jcode, .omp }) |k| {
             const label = try std.fmt.allocPrint(app.frame.allocator(), " {s} ", .{k.label()});
             const kw = agent_row.gwidth(label);
             const pill = agent_row.child(.{ .x_off = ax, .width = kw, .height = 1 });

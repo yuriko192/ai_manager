@@ -1,5 +1,5 @@
-//! Adds aim's hooks to Claude Code's settings.json, Antigravity's hooks.json / settings.json and
-//! Jcode's config.toml, and removes them.
+//! Adds aim's hooks to Claude Code's settings.json, Antigravity's hooks.json / settings.json,
+//! Jcode's config.toml and OMP's extensions folder, and removes them.
 const std = @import("std");
 const agent = @import("agent.zig");
 const Kind = @import("db.zig").Kind;
@@ -13,6 +13,7 @@ const claude_allow_rule = "Bash(aim register:*)";
 const agy_allow_rule = "command(regex:^aim register\\b.*)";
 const marker = "aim hook ";
 const jcode_marker = "aim hook jcode ";
+const omp_marker = "aim hook omp";
 /// The `[hooks]` keys in Jcode's config.toml that aim uses.
 const jcode_events = [_][]const u8{ "session_start", "session_end", "turn_start", "turn_end", "pre_tool" };
 
@@ -23,11 +24,12 @@ pub fn installed(ctx: Ctx, kind: Kind) bool {
         .claude => std.mem.indexOf(u8, data, marker) != null,
         .agy => std.mem.indexOf(u8, data, "aim hook agy ") != null,
         .jcode => std.mem.indexOf(u8, data, jcode_marker) != null,
+        .omp => std.mem.indexOf(u8, data, omp_marker) != null,
     };
 }
 
 pub fn anyInstalled(ctx: Ctx) bool {
-    return installed(ctx, .claude) or installed(ctx, .agy) or installed(ctx, .jcode);
+    return installed(ctx, .claude) or installed(ctx, .agy) or installed(ctx, .jcode) or installed(ctx, .omp);
 }
 
 fn hooksPath(ctx: Ctx, kind: Kind) ![]const u8 {
@@ -35,6 +37,7 @@ fn hooksPath(ctx: Ctx, kind: Kind) ![]const u8 {
         .claude => std.fs.path.join(ctx.arena, &.{ try ctx.claudeDir(ctx.arena), "settings.json" }),
         .agy => std.fs.path.join(ctx.arena, &.{ try ctx.agyConfigDir(ctx.arena), "hooks.json" }),
         .jcode => std.fs.path.join(ctx.arena, &.{ try ctx.jcodeDir(ctx.arena), "config.toml" }),
+        .omp => std.fs.path.join(ctx.arena, &.{ try ctx.ompDir(ctx.arena), "extensions", "aim.js" }),
     };
 }
 
@@ -49,6 +52,7 @@ fn isPresent(ctx: Ctx, kind: Kind) bool {
         .claude => ctx.claudeDir(ctx.arena) catch return false,
         .agy => ctx.agyConfigDir(ctx.arena) catch return false,
         .jcode => ctx.jcodeDir(ctx.arena) catch return false,
+        .omp => ctx.ompDir(ctx.arena) catch return false,
     };
     std.Io.Dir.cwd().access(ctx.io, dir, .{}) catch return false;
     return true;
@@ -66,10 +70,12 @@ pub fn change(ctx: Ctx, target: ?Kind, add: bool, yes: bool) !void {
     const has_claude = isPresent(ctx, .claude);
     const has_agy = isPresent(ctx, .agy);
     const has_jcode = isPresent(ctx, .jcode);
-    if (!has_claude and !has_agy and !has_jcode) return changeOne(ctx, .claude, add, yes, exe);
+    const has_omp = isPresent(ctx, .omp);
+    if (!has_claude and !has_agy and !has_jcode and !has_omp) return changeOne(ctx, .claude, add, yes, exe);
     if (has_claude) try changeOne(ctx, .claude, add, yes, exe);
     if (has_agy) try changeOne(ctx, .agy, add, yes, exe);
     if (has_jcode) try changeOne(ctx, .jcode, add, yes, exe);
+    if (has_omp) try changeOne(ctx, .omp, add, yes, exe);
 }
 
 fn changeOne(ctx: Ctx, kind: Kind, add: bool, yes: bool, exe: []const u8) !void {
@@ -80,6 +86,7 @@ fn changeOne(ctx: Ctx, kind: Kind, add: bool, yes: bool, exe: []const u8) !void 
             try changeAgySettings(ctx, add, yes);
         },
         .jcode => try changeJcode(ctx, add, yes, exe),
+        .omp => try changeOmp(ctx, add, yes, exe),
     }
 }
 
@@ -163,6 +170,115 @@ fn writeTextWithDiff(ctx: Ctx, path: []const u8, old: ?[]const u8, new: []const 
     }
     try cwd.writeFile(ctx.io, .{ .sub_path = path, .data = new });
     try ctx.print("Done. {s}\n", .{done_msg});
+}
+
+fn changeOmp(ctx: Ctx, add: bool, yes: bool, exe: []const u8) !void {
+    const path = try hooksPath(ctx, .omp);
+    const old: ?[]const u8 = std.Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.arena, .limited(16 << 20)) catch |e| switch (e) {
+        error.FileNotFound => null,
+        else => return e,
+    };
+    if (!add) {
+        const text = old orelse return ctx.print("Nothing to change in {s}.\n", .{path});
+        if (std.mem.indexOf(u8, text, omp_marker) == null)
+            return ctx.print("{s} was not created by aim. Nothing was changed.\n", .{path});
+        return removeOmp(ctx, path, text, yes);
+    }
+    const new = try ompExtension(ctx.arena, exe);
+    const done_msg = "New OMP sessions will report to aim.";
+    try writeTextWithDiff(ctx, path, old, new, true, yes, done_msg);
+}
+
+/// Deletes the extension file that `aim hooks install omp` created.
+fn removeOmp(ctx: Ctx, path: []const u8, old: []const u8, yes: bool) !void {
+    const cwd = std.Io.Dir.cwd();
+    const diff = try std.process.run(ctx.arena, ctx.io, .{
+        .argv = &.{ "diff", "-u", "--label", path, "--label", "new", path, "/dev/null" },
+    });
+    try ctx.print("{s}\n", .{diff.stdout});
+    if (!yes) {
+        try ctx.print("Delete {s}? [y/N] ", .{path});
+        var buf: [64]u8 = undefined;
+        var in = std.Io.File.stdin().readerStreaming(ctx.io, &buf);
+        const line = (in.interface.takeDelimiter('\n') catch null) orelse "";
+        const answer = std.mem.trim(u8, line, " \r");
+        if (!std.ascii.eqlIgnoreCase(answer, "y") and !std.ascii.eqlIgnoreCase(answer, "yes"))
+            return ctx.print("Nothing was changed.\n", .{});
+    }
+    const backup = try std.fmt.allocPrint(ctx.arena, "{s}.aim-{d}.bak", .{ path, std.Io.Timestamp.now(ctx.io, .real).toMilliseconds() });
+    try cwd.writeFile(ctx.io, .{ .sub_path = backup, .data = old, .flags = .{ .permissions = .fromMode(0o600) } });
+    try ctx.print("Backup: {s}\n", .{backup});
+    cwd.deleteFile(ctx.io, path) catch |err| {
+        try ctx.print("Cannot delete {s}: {s}\n", .{ path, @errorName(err) });
+        std.process.exit(1);
+    };
+    try ctx.print("Done. aim's OMP hooks are removed.\n", .{});
+}
+
+/// The OMP extension that reports this session to aim.
+fn ompExtension(arena: Allocator, exe: []const u8) ![]const u8 {
+    const quoted_exe = try std.json.Stringify.valueAlloc(arena, exe, .{});
+    return std.mem.concat(arena, u8, &.{
+        \\// aim hook omp: reports this session to aim. Added by `aim hooks install omp`.
+        \\export default function (pi) {
+        \\  const exe = 
+        ,
+        quoted_exe,
+        \\;
+        \\  const run = (ctx, id, event, ...args) =>
+        \\    Promise.resolve()
+        \\      .then(() => pi.exec(exe, ["hook", "omp", event, id, ctx.cwd, ctx.sessionManager.getSessionFile() ?? "", ...args], { cwd: ctx.cwd, timeout: 5000 }))
+        \\      .catch(() => ({ code: -1, stdout: "" }));
+        \\  const id = ctx => ctx.sessionManager.getSessionId();
+        \\  const tracked = ctx => ctx.agent.kind === "main" && ctx.mode !== "print" && ctx.mode !== "json";
+        \\  let current = "";
+        \\  pi.on("session_start", async (_e, ctx) => {
+        \\    if (!tracked(ctx)) return;
+        \\    current = id(ctx);
+        \\    await run(ctx, current, "session_start");
+        \\  });
+        \\  for (const name of ["session_switch", "session_branch"]) pi.on(name, async (_e, ctx) => {
+        \\    if (!tracked(ctx)) return;
+        \\    const next = id(ctx);
+        \\    if (current && current !== next) await run(ctx, current, "session_end");
+        \\    current = next;
+        \\    await run(ctx, next, "session_start");
+        \\  });
+        \\  pi.on("before_agent_start", async (e, ctx) => {
+        \\    if (!tracked(ctx) || e.reason !== "prompt") return;
+        \\    const r = await run(ctx, current || id(ctx), "before_agent_start", String(e.prompt ?? "").slice(0, 2000));
+        \\    const text = r.stdout.trim();
+        \\    return text ? { message: { customType: "aim-reminder", content: text, display: false } } : undefined;
+        \\  });
+        \\  pi.on("agent_start", async (_e, ctx) => {
+        \\    if (tracked(ctx)) await run(ctx, current || id(ctx), "agent_start");
+        \\  });
+        \\  pi.on("agent_end", async (e, ctx) => {
+        \\    if (tracked(ctx)) await run(ctx, current || id(ctx), "agent_end", e.willContinue || e.awaitingAsyncWork ? "1" : "0");
+        \\  });
+        \\  pi.on("tool_approval_requested", async (_e, ctx) => {
+        \\    if (tracked(ctx)) await run(ctx, current || id(ctx), "needs_input");
+        \\  });
+        \\  pi.on("tool_approval_resolved", async (_e, ctx) => {
+        \\    if (tracked(ctx)) await run(ctx, current || id(ctx), "working");
+        \\  });
+        \\  pi.on("tool_call", async (e, ctx) => {
+        \\    if (e.toolName !== "bash") return;
+        \\    const r = await run(ctx, current || id(ctx), "tool_call", ctx.agent.kind === "sub" ? "1" : "0", String(e.input.command ?? ""));
+        \\    if (r.code !== 0) return;
+        \\    try {
+        \\      const out = JSON.parse(r.stdout.trim());
+        \\      if (out.block) return { block: true, reason: out.reason };
+        \\      if (out.command) return { input: { ...e.input, command: out.command } };
+        \\    } catch {}
+        \\  });
+        \\  pi.on("session_shutdown", async (e, ctx) => {
+        \\    if (e.reason === "reload" || !tracked(ctx)) return;
+        \\    await run(ctx, current || id(ctx), "session_end");
+        \\  });
+        \\}
+        \\
+    });
 }
 
 fn changeJcode(ctx: Ctx, add: bool, yes: bool, exe: []const u8) !void {
@@ -604,6 +720,18 @@ fn child(a: std.mem.Allocator, parent: *Value, key: []const u8, default: Value) 
     return slot.value_ptr;
 }
 
+test "omp extension adds a marker and the expected events" {
+    const arena = std.testing.allocator;
+    const script = try ompExtension(arena, "/opt/aim");
+    defer arena.free(script);
+    try std.testing.expect(std.mem.indexOf(u8, script, omp_marker) != null);
+    for ([_][]const u8{
+        "session_start",           "before_agent_start",     "agent_start", "agent_end",
+        "tool_approval_requested", "tool_approval_resolved", "tool_call",   "session_shutdown",
+    }) |event| try std.testing.expect(std.mem.indexOf(u8, script, event) != null);
+    try std.testing.expect(std.mem.indexOf(u8, script, "\"/opt/aim\"") != null);
+}
+
 test "jcode hooks keep other hooks and are removed cleanly" {
     const testing = std.testing;
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -654,7 +782,7 @@ test "jcode hooks add a hooks table when missing and remove it again" {
     const start = "[display]\ntheme = \"dark\"\n";
     const added = try editJcodeConfig(arena, start, true, "/opt/aim");
     try testing.expect(std.mem.startsWith(u8, added, start));
-    try testing.expect(std.mem.indexOf(u8, added, "[hooks]\nturn_start = " ) != null);
+    try testing.expect(std.mem.indexOf(u8, added, "[hooks]\nturn_start = ") != null);
     const removed = try editJcodeConfig(arena, added, false, "/opt/aim");
     try testing.expectEqualStrings(start, removed);
 }
