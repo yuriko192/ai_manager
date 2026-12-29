@@ -18,6 +18,41 @@ const own_work =
     \\If others changed the same lines as you, stop and ask the user.
 ;
 
+/// Tells the agent at session start that this folder is a jj repository, before it tries git.
+pub fn intro(ctx: Ctx, folder: []const u8) !?[]const u8 {
+    if (folder.len == 0 or try jj.repository(ctx, ctx.arena, folder) == null) return null;
+    return "This folder is a jj repository, so use `jj` for commits, not `git`. A git commit leaves out the ID of the agent.\n" ++ own_work ++ "\n";
+}
+
+test "intro tells agents about jj, including colocated repositories" {
+    const testing = std.testing;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = testing.io;
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = path_buf[0..try tmp.dir.realPath(io, &path_buf)];
+    var env: std.process.Environ.Map = .init(arena);
+    const ctx: Ctx = .{ .io = io, .gpa = testing.allocator, .arena = arena, .env = &env, .data_dir = root };
+
+    try tmp.dir.createDirPath(io, "git");
+    try tmp.dir.createDirPath(io, "git/.git");
+    try testing.expect((try intro(ctx, try std.fs.path.join(arena, &.{ root, "git" }))) == null);
+
+    try tmp.dir.createDirPath(io, "jj/.jj");
+    try tmp.dir.createDirPath(io, "jj/sub");
+    try testing.expect((try intro(ctx, try std.fs.path.join(arena, &.{ root, "jj" }))) != null);
+    try testing.expect((try intro(ctx, try std.fs.path.join(arena, &.{ root, "jj", "sub" }))) != null);
+
+    try tmp.dir.createDirPath(io, "colocated/.jj");
+    try tmp.dir.createDirPath(io, "colocated/.git");
+    try testing.expect((try intro(ctx, try std.fs.path.join(arena, &.{ root, "colocated" }))) != null);
+
+    try testing.expect((try intro(ctx, "")) == null);
+}
+
 /// Why the agent must not run this shell command, or null if it may.
 pub fn objection(ctx: Ctx, command: []const u8, cwd: []const u8, subagent: bool) !?[]const u8 {
     // Most commands are neither, so do not look at them any further.

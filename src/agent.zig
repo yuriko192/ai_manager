@@ -296,6 +296,7 @@ fn hookClaude(ctx: Ctx, db: Db, name: []const u8) !void {
                 try db.setStatus(id, if (busy) .working else .idle, now);
             }
             const a = (try db.get(ctx.arena, id)).?;
+            if (try guard.intro(ctx, string(input, "cwd"))) |text| try ctx.print("{s}", .{text});
             if (!a.registered) try ctx.print("{s}", .{try remindText(ctx, .claude)});
             // After /clear the session holds a new conversation.
             try show(ctx, a);
@@ -391,7 +392,10 @@ fn hookAgy(ctx: Ctx, db: Db, name: []const u8) !void {
             try db.setStatus(id, .idle, now);
             const a = (try db.get(ctx.arena, id)).?;
             show(ctx, a) catch {};
-            if (!a.registered) return printAgyMessage(ctx, try remindText(ctx, .agy));
+            const intro = try guard.intro(ctx, cwd);
+            const reminder = if (!a.registered) try remindText(ctx, .agy) else "";
+            const msg = try std.mem.concat(ctx.arena, u8, &.{ intro orelse "", reminder });
+            if (msg.len > 0) return printAgyMessage(ctx, msg);
             return ctx.print("{{}}\n", .{});
         },
         .PreInvocation => {
@@ -534,9 +538,13 @@ fn hookOmp(ctx: Ctx, db: Db, name: []const u8, extra: []const [:0]const u8) !voi
         try fillOmpMeta(ctx, db, id, file);
         const latest = (try db.get(ctx.arena, id)).?;
         show(ctx, latest) catch {};
-        if (!latest.registered) {
-            const msg = if (first) try remindText(ctx, .omp) else try remindAgainText(ctx, db);
-            try ctx.print("{s}", .{msg});
+        if (first) {
+            const intro = try guard.intro(ctx, cwd);
+            const reminder = if (!latest.registered) try remindText(ctx, .omp) else "";
+            const msg = try std.mem.concat(ctx.arena, u8, &.{ intro orelse "", reminder });
+            if (msg.len > 0) try ctx.print("{s}", .{msg});
+        } else if (!latest.registered) {
+            try ctx.print("{s}", .{try remindAgainText(ctx, db)});
         }
     } else if (std.mem.eql(u8, name, "agent_start")) {
         try db.setStatus(id, .working, now);
