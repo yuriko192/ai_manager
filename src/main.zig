@@ -27,6 +27,8 @@ const help =
     \\                         Takes the options of Claude Code
     \\  aim agy [...]          Start Antigravity CLI so that aim and other devices can control it.
     \\                         Takes the options of agy
+    \\  aim jcode [...]        Start Jcode so that aim and other devices can control it.
+    \\                         Takes the options of jcode
     \\
     \\  aim start              Let other devices control the agents: start the web server in the background.
     \\                         It then also starts at every login, until aim stop
@@ -44,11 +46,11 @@ const help =
     \\  aim register --title <text> [--ticket <key>] [--group <name>] [--summary <text>] [--session <id>]
     \\                         Used by agents to say what they are working on. A Jira ticket becomes the
     \\                         group
-    \\  aim hooks install [claude|agy] [--yes]
-    \\                         Add hooks to Claude Code and/or Antigravity (shows changes first)
-    \\  aim hooks uninstall [claude|agy] [--yes]
+    \\  aim hooks install [claude|agy|jcode] [--yes]
+    \\                         Add hooks to Claude Code, Antigravity and/or Jcode (shows changes first)
+    \\  aim hooks uninstall [claude|agy|jcode] [--yes]
     \\                         Remove them
-    \\  aim hook [claude|agy] <event>
+    \\  aim hook [claude|agy|jcode] <event>
     \\                         Used by the hooks
     \\  aim pick <client> <session>
     \\                         Used by the button for all agents in the tmux status bar
@@ -90,6 +92,8 @@ pub fn main(init: std.process.Init) !void {
         try program.run(ctx, .claude, args[2..]);
     } else if (std.mem.eql(u8, cmd, "agy")) {
         try program.run(ctx, .agy, args[2..]);
+    } else if (std.mem.eql(u8, cmd, "jcode")) {
+        try program.run(ctx, .jcode, args[2..]);
     } else if (std.mem.eql(u8, cmd, "pair")) {
         try pair.run(ctx, db, args[2..]);
     } else if (std.mem.eql(u8, cmd, "devices")) {

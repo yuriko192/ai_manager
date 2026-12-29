@@ -73,7 +73,10 @@ pub const Started = union(enum) {
 /// How to open an agent that is not in tmux, or null if it runs in another terminal.
 pub fn opening(ctx: Ctx, arena: Allocator, a: Agent) !?Start {
     if (a.kind == .claude and try background.exists(ctx, arena, a.job)) return .{ .attached = a };
-    return if (a.status == .ended) .{ .resumed = a } else null;
+    if (a.status == .ended) return .{ .resumed = a };
+    // A Jcode session can be shown in tmux while another terminal keeps it.
+    if (a.kind == .jcode) return .{ .resumed = a };
+    return null;
 }
 
 /// Starts an agent in a new tmux session.
@@ -83,8 +86,11 @@ pub fn start(ctx: Ctx, arena: Allocator, db: Db, how: Start) !Started {
         .blank => |b| b.kind,
         .resumed, .forked, .attached => |a| a.kind,
     };
-    if (how == .forked and kind == .agy)
-        return .{ .failed = "Antigravity cannot open a copy of a running session." };
+    if (how == .forked) switch (kind) {
+        .agy => return .{ .failed = "Antigravity cannot open a copy of a running session." },
+        .jcode => return .{ .failed = "Jcode cannot open a copy of a running session." },
+        .claude => {},
+    };
 
     const id = switch (how) {
         .resumed, .attached => |a| a.id,
@@ -111,6 +117,11 @@ pub fn start(ctx: Ctx, arena: Allocator, db: Db, how: Start) !Started {
             .resumed => &.{ bin, "--no-server", "--resume", id },
             .forked, .attached => unreachable,
         },
+        .jcode => switch (how) {
+            .blank => &.{bin},
+            .resumed => &.{ bin, "--resume", id },
+            .forked, .attached => unreachable,
+        },
     };
     const session = try tmux.newName(ctx, arena);
 
@@ -123,8 +134,13 @@ pub fn start(ctx: Ctx, arena: Allocator, db: Db, how: Start) !Started {
             try db.setGroup(id, a.group, false);
         },
     }
-    // An agent that runs in the background only gets a view. Its process and status stay the same.
-    const running = how == .attached and how.attached.status != .ended;
+    // An agent that runs in the background, or a Jcode session that already runs elsewhere, only gets a view.
+    // Its process and status stay the same.
+    const running = switch (how) {
+        .attached => |a| a.status != .ended,
+        .resumed => |a| a.kind == .jcode and a.status != .ended,
+        else => false,
+    };
     if (running)
         try db.exec("UPDATE agents SET tmux=?2, pane='' WHERE id=?1", .{ id, session })
     else

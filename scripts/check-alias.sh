@@ -1,5 +1,5 @@
 #!/bin/sh
-# Tells the user how to make `claude` and `agy` start in aim, unless their shell already does.
+# Tells the user how to make `claude`, `agy` and `jcode` start in aim, unless their shell already does.
 shell=${SHELL:-/bin/sh}
 out=$(mktemp) || exit 0
 trap 'rm -f "$out"' EXIT
@@ -46,3 +46,4 @@ EOF
 
 check_one claude
 check_one agy
+check_one jcode

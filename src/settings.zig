@@ -1,4 +1,5 @@
-//! Adds aim's hooks to Claude Code's settings.json and Antigravity's hooks.json / settings.json, and removes them.
+//! Adds aim's hooks to Claude Code's settings.json, Antigravity's hooks.json / settings.json and
+//! Jcode's config.toml, and removes them.
 const std = @import("std");
 const agent = @import("agent.zig");
 const Kind = @import("db.zig").Kind;
@@ -6,25 +7,34 @@ const program = @import("program.zig");
 const util = @import("util.zig");
 const Ctx = util.Ctx;
 const Value = std.json.Value;
+const Allocator = std.mem.Allocator;
 
 const claude_allow_rule = "Bash(aim register:*)";
 const agy_allow_rule = "command(regex:^aim register\\b.*)";
 const marker = "aim hook ";
+const jcode_marker = "aim hook jcode ";
+/// The `[hooks]` keys in Jcode's config.toml that aim uses.
+const jcode_events = [_][]const u8{ "session_start", "session_end", "turn_start", "turn_end", "pre_tool" };
 
 pub fn installed(ctx: Ctx, kind: Kind) bool {
     const path = hooksPath(ctx, kind) catch return false;
     const data = std.Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.arena, .limited(16 << 20)) catch return false;
-    return std.mem.indexOf(u8, data, marker) != null;
+    return switch (kind) {
+        .claude => std.mem.indexOf(u8, data, marker) != null,
+        .agy => std.mem.indexOf(u8, data, "aim hook agy ") != null,
+        .jcode => std.mem.indexOf(u8, data, jcode_marker) != null,
+    };
 }
 
 pub fn anyInstalled(ctx: Ctx) bool {
-    return installed(ctx, .claude) or installed(ctx, .agy);
+    return installed(ctx, .claude) or installed(ctx, .agy) or installed(ctx, .jcode);
 }
 
 fn hooksPath(ctx: Ctx, kind: Kind) ![]const u8 {
     return switch (kind) {
         .claude => std.fs.path.join(ctx.arena, &.{ try ctx.claudeDir(ctx.arena), "settings.json" }),
         .agy => std.fs.path.join(ctx.arena, &.{ try ctx.agyConfigDir(ctx.arena), "hooks.json" }),
+        .jcode => std.fs.path.join(ctx.arena, &.{ try ctx.jcodeDir(ctx.arena), "config.toml" }),
     };
 }
 
@@ -38,6 +48,7 @@ fn isPresent(ctx: Ctx, kind: Kind) bool {
     const dir = switch (kind) {
         .claude => ctx.claudeDir(ctx.arena) catch return false,
         .agy => ctx.agyConfigDir(ctx.arena) catch return false,
+        .jcode => ctx.jcodeDir(ctx.arena) catch return false,
     };
     std.Io.Dir.cwd().access(ctx.io, dir, .{}) catch return false;
     return true;
@@ -54,9 +65,11 @@ pub fn change(ctx: Ctx, target: ?Kind, add: bool, yes: bool) !void {
 
     const has_claude = isPresent(ctx, .claude);
     const has_agy = isPresent(ctx, .agy);
-    if (!has_claude and !has_agy) return changeOne(ctx, .claude, add, yes, exe);
+    const has_jcode = isPresent(ctx, .jcode);
+    if (!has_claude and !has_agy and !has_jcode) return changeOne(ctx, .claude, add, yes, exe);
     if (has_claude) try changeOne(ctx, .claude, add, yes, exe);
     if (has_agy) try changeOne(ctx, .agy, add, yes, exe);
+    if (has_jcode) try changeOne(ctx, .jcode, add, yes, exe);
 }
 
 fn changeOne(ctx: Ctx, kind: Kind, add: bool, yes: bool, exe: []const u8) !void {
@@ -66,6 +79,7 @@ fn changeOne(ctx: Ctx, kind: Kind, add: bool, yes: bool, exe: []const u8) !void 
             try changeAgyHooks(ctx, add, yes, exe);
             try changeAgySettings(ctx, add, yes);
         },
+        .jcode => try changeJcode(ctx, add, yes, exe),
     }
 }
 
@@ -113,12 +127,16 @@ fn loadJsonObject(ctx: Ctx, path: []const u8) !struct { Value, ?[]const u8 } {
 }
 
 fn writeJsonWithDiff(ctx: Ctx, path: []const u8, old: ?[]const u8, root: Value, create_dir: bool, yes: bool, done_msg: []const u8) !void {
-    const cwd = std.Io.Dir.cwd();
     const new = try std.fmt.allocPrint(ctx.arena, "{s}\n", .{try std.json.Stringify.valueAlloc(ctx.arena, root, .{ .whitespace = .indent_2 })});
+    return writeTextWithDiff(ctx, path, old, new, create_dir, yes, done_msg);
+}
+
+fn writeTextWithDiff(ctx: Ctx, path: []const u8, old: ?[]const u8, new: []const u8, create_dir: bool, yes: bool, done_msg: []const u8) !void {
+    const cwd = std.Io.Dir.cwd();
     if (old) |o| if (std.mem.eql(u8, std.mem.trimEnd(u8, o, "\n"), std.mem.trimEnd(u8, new, "\n")))
         return ctx.print("Nothing to change in {s}.\n", .{path});
 
-    const tmp = try std.fmt.allocPrint(ctx.arena, "{s}/settings.new.json", .{ctx.data_dir});
+    const tmp = try std.fmt.allocPrint(ctx.arena, "{s}/settings.new.tmp", .{ctx.data_dir});
     try cwd.writeFile(ctx.io, .{ .sub_path = tmp, .data = new, .flags = .{ .permissions = .fromMode(0o600) } });
     defer cwd.deleteFile(ctx.io, tmp) catch {};
     const diff = try std.process.run(ctx.arena, ctx.io, .{
@@ -145,6 +163,309 @@ fn writeJsonWithDiff(ctx: Ctx, path: []const u8, old: ?[]const u8, root: Value, 
     }
     try cwd.writeFile(ctx.io, .{ .sub_path = path, .data = new });
     try ctx.print("Done. {s}\n", .{done_msg});
+}
+
+fn changeJcode(ctx: Ctx, add: bool, yes: bool, exe: []const u8) !void {
+    const path = try hooksPath(ctx, .jcode);
+    const old: ?[]const u8 = std.Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.arena, .limited(16 << 20)) catch |e| switch (e) {
+        error.FileNotFound => null,
+        else => return e,
+    };
+    if (!add and old == null) return ctx.print("Nothing to change in {s}.\n", .{path});
+    const new = editJcodeConfig(ctx.arena, old orelse "", add, exe) catch |e| switch (e) {
+        error.TomlUnsupported => {
+            try ctx.print("The [hooks] table of {s} uses TOML that aim cannot edit. No change was made.\n", .{path});
+            return;
+        },
+        else => return e,
+    };
+    const done_msg = if (add) "New Jcode sessions will report to aim." else "aim's Jcode hooks are removed.";
+    try writeTextWithDiff(ctx, path, old, new, add, yes, done_msg);
+}
+
+/// The command that Jcode runs for a hook. Jcode parses it shell-like but runs it directly.
+fn jcodeHookCommand(arena: Allocator, exe: []const u8, event: []const u8) ![]const u8 {
+    const program_path = if (std.mem.indexOfAny(u8, exe, " \t") != null)
+        try std.fmt.allocPrint(arena, "\"{s}\"", .{exe})
+    else
+        exe;
+    return std.fmt.allocPrint(arena, "{s} hook jcode {s}", .{ program_path, event });
+}
+
+/// Adds or removes aim's hooks in the `[hooks]` table of Jcode's config.toml. Other hooks are kept.
+fn editJcodeConfig(arena: Allocator, text: []const u8, add: bool, exe: []const u8) ![]const u8 {
+    var lines: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |line| try lines.append(arena, line);
+    // A trailing newline leaves an empty piece at the end.
+    if (lines.items.len > 0 and lines.items[lines.items.len - 1].len == 0) _ = lines.pop();
+
+    var start: ?usize = null;
+    var end: usize = lines.items.len;
+    for (lines.items, 0..) |line, i| {
+        switch (tomlHeader(line)) {
+            .none => {},
+            .hooks => if (start == null) {
+                start = i;
+            },
+            .other => if (start != null) {
+                end = i;
+                break;
+            },
+        }
+    }
+
+    var out: std.ArrayList(u8) = .empty;
+    if (start == null) {
+        if (!add) return text;
+        try out.appendSlice(arena, text);
+        if (out.items.len > 0) {
+            if (out.items[out.items.len - 1] != '\n') try out.append(arena, '\n');
+            try out.append(arena, '\n');
+        }
+        try out.appendSlice(arena, "[hooks]\n");
+        for (jcode_events) |event| {
+            const command = try tomlQuote(arena, try jcodeHookCommand(arena, exe, event));
+            try out.appendSlice(arena, try std.fmt.allocPrint(arena, "{s} = {s}\n", .{ event, command }));
+        }
+        return out.items;
+    }
+
+    const section = start.?;
+    for (lines.items[0..section]) |line| try appendLine(arena, &out, line);
+    try appendLine(arena, &out, lines.items[section]);
+
+    var found: [jcode_events.len]bool = @splat(false);
+    var i = section + 1;
+    while (i < end) {
+        const line = lines.items[i];
+        const eq = assignmentKey(line) orelse {
+            try appendLine(arena, &out, line);
+            i += 1;
+            continue;
+        };
+        const key = std.mem.trim(u8, line[0..eq], " \t\r");
+        // Gather the lines of a value that continues over several lines, such as an array.
+        var last = i;
+        var value = try arena.dupe(u8, line[eq + 1 ..]);
+        while (!tomlValueDone(value) and last + 1 < end) {
+            last += 1;
+            value = try std.fmt.allocPrint(arena, "{s}\n{s}", .{ value, lines.items[last] });
+        }
+
+        const event_index = for (jcode_events, 0..) |event, n| {
+            if (std.mem.eql(u8, key, event)) break n;
+        } else null;
+        if (event_index) |n| {
+            found[n] = true;
+            const entries = try tomlStrings(arena, value);
+            var keep: std.ArrayList([]const u8) = .empty;
+            for (entries) |entry| {
+                if (std.mem.indexOf(u8, entry, jcode_marker) == null) try keep.append(arena, entry);
+            }
+            if (add) try keep.append(arena, try tomlQuote(arena, try jcodeHookCommand(arena, exe, key)));
+            switch (keep.items.len) {
+                0 => {},
+                1 => try appendLine(arena, &out, try std.fmt.allocPrint(arena, "{s} = {s}", .{ key, keep.items[0] })),
+                else => {
+                    var joined: std.ArrayList(u8) = .empty;
+                    for (keep.items, 0..) |entry, index| {
+                        if (index > 0) try joined.appendSlice(arena, ", ");
+                        try joined.appendSlice(arena, entry);
+                    }
+                    try appendLine(arena, &out, try std.fmt.allocPrint(arena, "{s} = [{s}]", .{ key, joined.items }));
+                },
+            }
+            i = last + 1;
+            continue;
+        }
+        var copy_line = i;
+        while (copy_line <= last) : (copy_line += 1) try appendLine(arena, &out, lines.items[copy_line]);
+        i = last + 1;
+    }
+
+    if (add) {
+        var added = false;
+        for (jcode_events, 0..) |event, n| {
+            if (found[n]) continue;
+            const command = try tomlQuote(arena, try jcodeHookCommand(arena, exe, event));
+            try appendLine(arena, &out, try std.fmt.allocPrint(arena, "{s} = {s}", .{ event, command }));
+            added = true;
+        }
+        if (added and end < lines.items.len and tomlHeader(lines.items[end]) != .none) try appendLine(arena, &out, "");
+    }
+    for (lines.items[end..]) |line| try appendLine(arena, &out, line);
+
+    // An empty table that only held aim's hooks is removed. Comments keep it.
+    if (!add) {
+        var body_empty = true;
+        var k = section + 1;
+        while (k < end) : (k += 1) {
+            const trimmed = std.mem.trim(u8, lines.items[k], " \t\r");
+            if (trimmed.len > 0) {
+                body_empty = false;
+                break;
+            }
+        }
+        if (body_empty) {
+            out.clearRetainingCapacity();
+            for (lines.items[0..section]) |line| try appendLine(arena, &out, line);
+            for (lines.items[end..]) |line| try appendLine(arena, &out, line);
+        }
+    }
+    while (out.items.len > 1 and out.items[out.items.len - 1] == '\n' and out.items[out.items.len - 2] == '\n')
+        _ = out.pop();
+    return out.items;
+}
+
+fn appendLine(arena: Allocator, out: *std.ArrayList(u8), line: []const u8) !void {
+    try out.appendSlice(arena, line);
+    try out.append(arena, '\n');
+}
+
+const Header = enum { none, hooks, other };
+
+fn tomlHeader(line: []const u8) Header {
+    const t = std.mem.trim(u8, line, " \t\r");
+    if (t.len == 0 or t[0] != '[' or std.mem.startsWith(u8, t, "[[")) return .none;
+    const close = std.mem.indexOfScalar(u8, t, ']') orelse return .none;
+    const rest = std.mem.trim(u8, t[close + 1 ..], " \t\r");
+    if (rest.len > 0 and rest[0] != '#') return .none;
+    const name = std.mem.trim(u8, t[1..close], " \t");
+    if (name.len == 0) return .none;
+    if (std.mem.eql(u8, name, "hooks")) return .hooks;
+    return .other;
+}
+
+/// The index of `=` of a `key = value` line, or null if this is not one.
+fn assignmentKey(line: []const u8) ?usize {
+    const eq = std.mem.indexOfScalar(u8, line, '=') orelse return null;
+    const key = std.mem.trim(u8, line[0..eq], " \t\r");
+    if (key.len == 0) return null;
+    for (key) |c| if (!std.ascii.isAlphanumeric(c) and c != '_' and c != '-') return null;
+    const before = std.mem.trimStart(u8, line, " \t\r");
+    if (before.len == 0 or before[0] == '#') return null;
+    return eq;
+}
+
+/// False while a TOML value, such as an array, continues on the next line.
+fn tomlValueDone(value: []const u8) bool {
+    const t = std.mem.trimStart(u8, value, " \t\r");
+    if (t.len == 0) return false;
+    if (t[0] == '[') {
+        var depth: usize = 0;
+        var i: usize = 0;
+        while (i < t.len) {
+            const c = t[i];
+            if (c == '#') {
+                while (i < t.len and t[i] != '\n') i += 1;
+                continue;
+            }
+            if (c == '"' or c == '\'') {
+                i = tomlStringEnd(t, i) catch return false;
+                continue;
+            }
+            if (c == '[') depth += 1;
+            if (c == ']') {
+                depth -= 1;
+                if (depth == 0) return true;
+            }
+            i += 1;
+        }
+        return false;
+    }
+    if (t[0] == '"' or t[0] == '\'') {
+        const after = tomlStringEnd(t, 0) catch return false;
+        const rest = std.mem.trim(u8, t[after..], " \t\r\n");
+        return rest.len == 0 or rest[0] == '#';
+    }
+    return true;
+}
+
+/// The index after the TOML string that starts at `start`.
+fn tomlStringEnd(s: []const u8, start: usize) !usize {
+    const quote = s[start];
+    const triple = start + 2 < s.len and s[start + 1] == quote and s[start + 2] == quote;
+    var i = start + if (triple) @as(usize, 3) else 1;
+    while (i < s.len) {
+        if (quote == '"' and s[i] == '\\' and i + 1 < s.len) {
+            i += 2;
+            continue;
+        }
+        if (s[i] != quote) {
+            i += 1;
+            continue;
+        }
+        if (triple) {
+            if (i + 2 < s.len and s[i + 1] == quote and s[i + 2] == quote) return i + 3;
+            i += 1;
+            continue;
+        }
+        return i + 1;
+    }
+    return error.TomlUnsupported;
+}
+
+fn skipTomlSpace(s: []const u8, start: usize) usize {
+    var i = start;
+    while (i < s.len) {
+        if (s[i] == ' ' or s[i] == '\t' or s[i] == '\r' or s[i] == '\n') {
+            i += 1;
+            continue;
+        }
+        if (s[i] == '#') {
+            while (i < s.len and s[i] != '\n') i += 1;
+            continue;
+        }
+        break;
+    }
+    return i;
+}
+
+/// The string literals of a TOML value that is one string or an array of strings, as they are written.
+fn tomlStrings(arena: Allocator, value: []const u8) ![]const []const u8 {
+    const v = std.mem.trim(u8, value, " \t\r\n");
+    if (v.len == 0) return error.TomlUnsupported;
+    if (v[0] == '[') {
+        var out: std.ArrayList([]const u8) = .empty;
+        var i: usize = 1;
+        while (i < v.len) {
+            i = skipTomlSpace(v, i);
+            if (i >= v.len) return error.TomlUnsupported;
+            if (v[i] == ']') return out.items;
+            if (v[i] == ',') {
+                i += 1;
+                continue;
+            }
+            if (v[i] != '"' and v[i] != '\'') return error.TomlUnsupported;
+            const after = try tomlStringEnd(v, i);
+            try out.append(arena, std.mem.trim(u8, v[i..after], " \t\r\n"));
+            i = after;
+        }
+        return error.TomlUnsupported;
+    }
+    if (v[0] != '"' and v[0] != '\'') return error.TomlUnsupported;
+    const after = try tomlStringEnd(v, 0);
+    const rest = std.mem.trim(u8, v[after..], " \t\r\n");
+    if (rest.len > 0 and rest[0] != '#') return error.TomlUnsupported;
+    const one = try arena.alloc([]const u8, 1);
+    one[0] = std.mem.trim(u8, v[0..after], " \t\r\n");
+    return one;
+}
+
+fn tomlQuote(arena: Allocator, s: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.append(arena, '"');
+    for (s) |c| switch (c) {
+        '\\' => try out.appendSlice(arena, "\\\\"),
+        '"' => try out.appendSlice(arena, "\\\""),
+        '\n' => try out.appendSlice(arena, "\\n"),
+        '\r' => try out.appendSlice(arena, "\\r"),
+        '\t' => try out.appendSlice(arena, "\\t"),
+        else => try out.append(arena, c),
+    };
+    try out.append(arena, '"');
+    return out.items;
 }
 
 /// Takes out only entries aim added, and containers that end up empty because of that.
@@ -281,4 +602,59 @@ fn child(a: std.mem.Allocator, parent: *Value, key: []const u8, default: Value) 
     const slot = try parent.object.getOrPut(a, key);
     if (!slot.found_existing) slot.value_ptr.* = default;
     return slot.value_ptr;
+}
+
+test "jcode hooks keep other hooks and are removed cleanly" {
+    const testing = std.testing;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const exe = "/opt/aim";
+
+    const start =
+        \\[display]
+        \\theme = "dark"
+        \\
+        \\[hooks]
+        \\turn_end = "~/bin/notify"
+        \\pre_tool = [
+        \\  "~/bin/policy", # keep me
+        \\  "~/bin/audit",
+        \\]
+        \\session_start = ''
+        \\
+        \\[ambient]
+        \\enabled = false
+        \\
+    ;
+    const added = try editJcodeConfig(arena, start, true, exe);
+    try testing.expect(std.mem.indexOf(u8, added, "[display]") != null);
+    try testing.expect(std.mem.indexOf(u8, added, "\"~/bin/notify\"") != null);
+    try testing.expect(std.mem.indexOf(u8, added, "\"~/bin/policy\"") != null);
+    try testing.expect(std.mem.indexOf(u8, added, "\"~/bin/audit\"") != null);
+    try testing.expect(std.mem.indexOf(u8, added, "[ambient]") != null);
+    try testing.expectEqual(@as(usize, 5), std.mem.count(u8, added, "aim hook jcode "));
+    const again = try editJcodeConfig(arena, added, true, exe);
+    try testing.expectEqualStrings(added, again);
+
+    const removed = try editJcodeConfig(arena, added, false, exe);
+    try testing.expectEqual(@as(usize, 0), std.mem.count(u8, removed, "aim hook jcode "));
+    try testing.expect(std.mem.indexOf(u8, removed, "\"~/bin/notify\"") != null);
+    try testing.expect(std.mem.indexOf(u8, removed, "\"~/bin/policy\"") != null);
+    try testing.expect(std.mem.indexOf(u8, removed, "\"~/bin/audit\"") != null);
+    try testing.expect(std.mem.indexOf(u8, removed, "session_start = ''") != null);
+}
+
+test "jcode hooks add a hooks table when missing and remove it again" {
+    const testing = std.testing;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const start = "[display]\ntheme = \"dark\"\n";
+    const added = try editJcodeConfig(arena, start, true, "/opt/aim");
+    try testing.expect(std.mem.startsWith(u8, added, start));
+    try testing.expect(std.mem.indexOf(u8, added, "[hooks]\nturn_start = " ) != null);
+    const removed = try editJcodeConfig(arena, added, false, "/opt/aim");
+    try testing.expectEqualStrings(start, removed);
 }

@@ -119,5 +119,28 @@ fn isConversation(ctx: Ctx, kind: Kind, args: []const [:0]const u8) !bool {
             }
             return true;
         },
+        .jcode => {
+            for (args) |arg| {
+                for ([_][]const u8{ "-h", "--help", "-V", "--version" }) |option|
+                    if (std.mem.eql(u8, arg, option)) return false;
+            }
+            if (args.len > 0 and args[0].len > 0 and args[0][0] != '-') {
+                for ([_][]const u8{
+                    "account",         "acp",            "ambient",     "api-bridge",
+                    "auth",            "auth-test",      "browser",     "cloud",
+                    "companion",       "connect",        "debug",       "dictate",
+                    "help",            "login",          "mcp",         "memory",
+                    "menubar",         "mobile",         "model",       "pair",
+                    "permissions",     "provider",       "provider-doctor",
+                    "provider-test-coverage",            "repl",        "replay",
+                    "restart",         "run",            "self-dev",    "serve",
+                    "server",          "session",        "setup-hotkey", "setup-launcher",
+                    "telemetry",       "transcript",     "update",      "usage",
+                    "version",
+                }) |sub|
+                    if (std.mem.eql(u8, args[0], sub)) return false;
+            }
+            return true;
+        },
     }
 }

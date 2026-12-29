@@ -78,9 +78,17 @@ const statusStyle = look.statusStyle;
 const ageText = look.ageText;
 const double_click_ms = look.double_click_ms;
 const scan_timeout_s = 30;
-const resume_prefixes = [_][]const u8{ "claude --resume ", "agy --resume ", "agy --conversation " };
+const resume_prefixes = [_][]const u8{ "claude --resume ", "agy --resume ", "agy --conversation ", "jcode --resume " };
 /// Nerd Font icons. Ghostty has them built in; other terminals need such a font.
 const folder_icon = "\u{f07b} ";
+
+fn nextKind(k: Kind) Kind {
+    return switch (k) {
+        .claude => .agy,
+        .agy => .jcode,
+        .jcode => .claude,
+    };
+}
 const open_folder_icon = "\u{f07c} ";
 
 /// Loads all agents and corrects the status of those whose process is gone.
@@ -502,10 +510,7 @@ const App = struct {
                 if (key.matches('y', .{ .ctrl = true })) return app.act(.confirm);
                 if (app.finding) return app.onFindKey(key);
                 if (key.matches('t', .{ .ctrl = true })) {
-                    app.new_kind = switch (app.new_kind) {
-                        .claude => .agy,
-                        .agy => .claude,
-                    };
+                    app.new_kind = nextKind(app.new_kind);
                     return;
                 }
             }
@@ -635,10 +640,7 @@ const App = struct {
         if (key.matches('n', .{})) return app.findNext(false);
         if (key.matches('N', .{})) return app.findNext(true);
         if (key.matches('a', .{})) {
-            app.new_kind = switch (app.new_kind) {
-                .claude => .agy,
-                .agy => .claude,
-            };
+            app.new_kind = nextKind(app.new_kind);
         }
     }
 
@@ -871,6 +873,7 @@ const App = struct {
                 if (try a.target(app.data.allocator())) |target| return app.enter(target, a.tmux);
                 const how = try lifecycle.opening(app.ctx, app.data.allocator(), a) orelse {
                     if (a.kind == .agy) return app.say("This Antigravity agent runs outside tmux and cannot be forked. Start it with `aim agy`.", .{});
+                    if (a.kind == .jcode) return app.say("This Jcode agent runs outside tmux and cannot be forked. Start it with `aim jcode`.", .{});
                     app.dialog = .fork;
                     return;
                 };
@@ -890,6 +893,7 @@ const App = struct {
                     if (app.near()) |a| if ((program.find(app.ctx, arena, a.kind) catch null) != null) break :blk a.kind;
                     if ((program.find(app.ctx, arena, .claude) catch null) != null) break :blk .claude;
                     if ((program.find(app.ctx, arena, .agy) catch null) != null) break :blk .agy;
+                    if ((program.find(app.ctx, arena, .jcode) catch null) != null) break :blk .jcode;
                     break :blk .claude;
                 };
                 app.dialog = .new;
@@ -1017,12 +1021,12 @@ const App = struct {
             error.QrTooLong => app.say("This QR code is not of an agent.", .{}),
             else => app.say("Scanning failed: {t}", .{err}),
         };
-        const id = sessionId(scanned) orelse return app.say("This QR code is not of an agent.", .{});
         const arena = app.data.allocator();
-        const a = try app.db.get(arena, &id) orelse blk: {
-            if (!try conversation.import(app.ctx, arena, app.db, &id))
+        const id = try sessionId(arena, scanned) orelse return app.say("This QR code is not of an agent.", .{});
+        const a = try app.db.get(arena, id) orelse blk: {
+            if (!try conversation.import(app.ctx, arena, app.db, id))
                 return app.say("The agent {s} does not exist on this computer.", .{id});
-            break :blk (try app.db.get(arena, &id)).?;
+            break :blk (try app.db.get(arena, id)).?;
         };
 
         // It may be hidden by the search, the list or a folded group.
@@ -1032,14 +1036,14 @@ const App = struct {
         app.list = .all;
         if (app.collapsed.fetchRemove(groupName(a))) |kv| app.ctx.gpa.free(kv.key);
         app.selected_key.clearRetainingCapacity();
-        try app.selected_key.appendSlice(app.ctx.gpa, &id);
+        try app.selected_key.appendSlice(app.ctx.gpa, id);
         try app.reload();
         try app.select(app.selected);
         try app.act(.open);
     }
 
-    /// The session ID in the QR code, e.g. `claude --resume <id>` or `agy --resume <id>`.
-    fn sessionId(code: []const u8) ?[36]u8 {
+    /// The session ID in the QR code, e.g. `claude --resume <id>` or `jcode --resume <id>`.
+    fn sessionId(arena: std.mem.Allocator, code: []const u8) !?[]const u8 {
         var s = std.mem.trim(u8, code, " \t\r\n");
         for (resume_prefixes) |prefix| {
             if (std.mem.startsWith(u8, s, prefix)) {
@@ -1047,7 +1051,9 @@ const App = struct {
                 break;
             }
         }
-        return util.sessionId(s);
+        if (util.sessionId(s)) |id| return try arena.dupe(u8, &id);
+        if (util.jcodeSessionId(s)) return s;
+        return null;
     }
 
     fn interrupts(app: *App, a: Agent) !bool {
@@ -1293,7 +1299,7 @@ const App = struct {
             "This agent has ended. Open it to resume the conversation."
         else if (a.job.len > 0)
             "This agent runs in the background, so there is no preview yet. Open it to show it."
-        else if (a.kind == .agy)
+        else if (a.kind == .agy or a.kind == .jcode)
             "This agent runs outside tmux, so there is no preview."
         else
             "This agent runs outside tmux, so there is no preview. Open it to continue in a copy.";
@@ -1363,7 +1369,7 @@ const App = struct {
         const on: vaxis.Style = .{ .fg = accent, .bold = true };
         const agent_row = inner.child(.{ .height = 1 });
         var ax = text(agent_row, 0, 1, "Agent: ", dim);
-        for ([_]Kind{ .claude, .agy }) |k| {
+        for ([_]Kind{ .claude, .agy, .jcode }) |k| {
             const label = try std.fmt.allocPrint(app.frame.allocator(), " {s} ", .{k.label()});
             const kw = agent_row.gwidth(label);
             const pill = agent_row.child(.{ .x_off = ax, .width = kw, .height = 1 });

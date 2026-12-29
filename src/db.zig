@@ -50,11 +50,13 @@ pub const Status = enum {
 pub const Kind = enum {
     claude,
     agy,
+    jcode,
 
     pub fn label(k: Kind) []const u8 {
         return switch (k) {
             .claude => "Claude Code",
             .agy => "Antigravity",
+            .jcode => "Jcode",
         };
     }
 
@@ -62,6 +64,7 @@ pub const Kind = enum {
         return switch (k) {
             .claude => "Claude",
             .agy => "Antigravity",
+            .jcode => "Jcode",
         };
     }
 
@@ -69,12 +72,14 @@ pub const Kind = enum {
         return switch (k) {
             .claude => "claude",
             .agy => "agy",
+            .jcode => "jcode",
         };
     }
 
     pub fn parse(s: []const u8) ?Kind {
         if (std.ascii.eqlIgnoreCase(s, "claude") or std.ascii.eqlIgnoreCase(s, "claude code")) return .claude;
         if (std.ascii.eqlIgnoreCase(s, "agy") or std.ascii.eqlIgnoreCase(s, "antigravity")) return .agy;
+        if (std.ascii.eqlIgnoreCase(s, "jcode")) return .jcode;
         return null;
     }
 };

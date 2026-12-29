@@ -1,6 +1,7 @@
-//! What agents report: registration, Claude Code and Antigravity hook events, and grouping.
+//! What agents report: registration, Claude Code, Antigravity and Jcode hook events, and grouping.
 const std = @import("std");
 const background = @import("background.zig");
+const conversation = @import("conversation.zig");
 const db_mod = @import("db.zig");
 const guard = @import("guard.zig");
 const ticket = @import("ticket.zig");
@@ -17,7 +18,9 @@ pub fn register(ctx: Ctx, db: Db, args: []const [:0]const u8) !void {
     var summary: []const u8 = "";
     var key: []const u8 = "";
     var session: []const u8 = ctx.env.get("CLAUDE_CODE_SESSION_ID") orelse
-        ctx.env.get("ANTIGRAVITY_CONVERSATION_ID") orelse "";
+        ctx.env.get("ANTIGRAVITY_CONVERSATION_ID") orelse
+        ctx.env.get("JCODE_SESSION_ID") orelse
+        ctx.env.get("JCODE_HOOK_SESSION_ID") orelse "";
     var i: usize = 0;
     while (i < args.len) : (i += 2) {
         if (i + 1 >= args.len) return usage(ctx, "missing value for the last option");
@@ -38,8 +41,12 @@ pub fn register(ctx: Ctx, db: Db, args: []const [:0]const u8) !void {
     if (session.len == 0) session = (try sessionByPid(ctx, db)) orelse "";
     if (session.len == 0) return usage(ctx, "no session found; pass --session <id>");
 
-    const kind: Kind = if (ctx.env.get("ANTIGRAVITY_CONVERSATION_ID") != null or ctx.env.get("ANTIGRAVITY_LS_ADDRESS") != null)
+    const kind: Kind = if (ctx.env.get("CLAUDE_CODE_SESSION_ID") != null)
+        .claude
+    else if (ctx.env.get("ANTIGRAVITY_CONVERSATION_ID") != null or ctx.env.get("ANTIGRAVITY_LS_ADDRESS") != null)
         .agy
+    else if (ctx.env.get("JCODE_SESSION_ID") != null or ctx.env.get("JCODE_HOOK_SESSION_ID") != null)
+        .jcode
     else
         .claude;
 
@@ -183,10 +190,21 @@ const AgyEvent = enum {
     Stop,
 };
 
+/// The `[hooks]` keys of Jcode that aim uses. Jcode names them in snake_case.
+const JcodeEvent = enum {
+    session_start,
+    session_end,
+    turn_start,
+    turn_end,
+    pre_tool,
+};
+
 /// Every event `aim hooks install` subscribes to for Claude Code.
 pub const hook_events = std.meta.fieldNames(Event);
 /// Every event `aim hooks install agy` subscribes to for Antigravity.
 pub const agy_hook_events = std.meta.fieldNames(AgyEvent);
+/// Every event `aim hooks install jcode` subscribes to for Jcode.
+pub const jcode_hook_events = std.meta.fieldNames(JcodeEvent);
 
 fn string(v: std.json.Value, key: []const u8) []const u8 {
     if (v != .object) return "";
@@ -228,6 +246,7 @@ pub fn hook(ctx: Ctx, db: Db, kind: Kind, name: []const u8) !void {
     return switch (kind) {
         .claude => hookClaude(ctx, db, name),
         .agy => hookAgy(ctx, db, name),
+        .jcode => hookJcode(ctx, db, name),
     };
 }
 
@@ -404,6 +423,75 @@ fn printAgyMessage(ctx: Ctx, msg: []const u8) !void {
     try ctx.print("{s}\n", .{try std.json.Stringify.valueAlloc(ctx.arena, out, .{})});
 }
 
+/// Handles one Jcode hook call. Jcode runs the hooks detached, so nothing written here reaches the agent.
+fn hookJcode(ctx: Ctx, db: Db, name: []const u8) !void {
+    const event = std.meta.stringToEnum(JcodeEvent, name) orelse return;
+    const now = ctx.now();
+    const cwd = ctx.env.get("JCODE_HOOK_CWD") orelse "";
+    if (event == .pre_tool) return checkJcodeTool(ctx, cwd);
+    const id = ctx.env.get("JCODE_HOOK_SESSION_ID") orelse "";
+    if (!util.jcodeSessionId(id)) return;
+    // One-shot `jcode run` commands are scripts, not agents to come back to.
+    if (std.mem.eql(u8, ctx.env.get("JCODE_HOOK_SOURCE") orelse "", "run")) return;
+
+    if (event == .session_end) {
+        // Drop sessions that were opened and closed without being used.
+        try db.exec("DELETE FROM agents WHERE id=?1 AND prompt='' AND registered=0", .{id});
+        try db.setStatus(id, .ended, now);
+        return;
+    }
+    try db.ensure(id, cwd, .jcode, now);
+    const known = (try db.get(ctx.arena, id)) orelse return;
+
+    switch (event) {
+        .session_start, .turn_start => {
+            if (event == .session_start or known.pid == 0 or known.tmux.len == 0) try locateJcode(ctx, db, id);
+            if (event == .session_start) {
+                try db.setTasks(id, 0);
+                try db.setStatus(id, .idle, now);
+            } else try db.setStatus(id, .working, now);
+            try fillJcodeMeta(ctx, db, id);
+        },
+        .turn_end => {
+            if (known.pid == 0 or known.tmux.len == 0) try locateJcode(ctx, db, id);
+            try db.setTasks(id, 0);
+            try db.setStatus(id, .idle, now);
+            try fillJcodeMeta(ctx, db, id);
+        },
+        .pre_tool, .session_end => unreachable,
+    }
+    show(ctx, (try db.get(ctx.arena, id)) orelse return) catch {};
+}
+
+/// Stops a shell command that would commit the work of others.
+fn checkJcodeTool(ctx: Ctx, cwd: []const u8) !void {
+    const tool = ctx.env.get("JCODE_HOOK_TOOL_NAME") orelse return;
+    if (!std.mem.eql(u8, tool, "bash")) return;
+    const input = try readHookInput(ctx);
+    const reason = try guard.objection(ctx, string(input, "command"), cwd, false) orelse return;
+    const answer = .{ .hookSpecificOutput = .{
+        .hookEventName = "PreToolUse",
+        .permissionDecision = "deny",
+        .permissionDecisionReason = reason,
+    } };
+    try ctx.print("{s}\n", .{try std.json.Stringify.valueAlloc(ctx.arena, answer, .{})});
+}
+
+/// Gives the agent the title, prompt and folder that Jcode stored, once.
+fn fillJcodeMeta(ctx: Ctx, db: Db, id: []const u8) !void {
+    const a = (try db.get(ctx.arena, id)) orelse return;
+    if (a.title.len > 0 and a.prompt.len > 0 and a.cwd.len > 0) return;
+    const meta = try conversation.jcodeMeta(ctx, ctx.arena, id) orelse return;
+    if (a.cwd.len == 0 and meta.folder.len > 0)
+        try db.exec("UPDATE agents SET cwd=?2 WHERE id=?1 AND cwd=''", .{ id, meta.folder });
+    if (a.prompt.len == 0 and meta.prompt.len > 0)
+        try db.exec("UPDATE agents SET prompt=?2 WHERE id=?1 AND prompt=''", .{ id, meta.prompt });
+    if (a.title.len == 0 and meta.title.len > 0)
+        try db.exec("UPDATE agents SET title=?2 WHERE id=?1 AND title=''", .{ id, meta.title });
+    const text = if (meta.prompt.len > 0) meta.prompt else meta.title;
+    if (text.len > 0 and a.group.len == 0) try autoGroup(ctx, db, id, text);
+}
+
 /// Stops a shell command that would commit the work of others.
 fn checkCommand(ctx: Ctx, input: std.json.Value, subagent: bool) !void {
     if (!std.mem.eql(u8, string(input, "tool_name"), "Bash")) return;
@@ -555,6 +643,66 @@ fn locateAgy(ctx: Ctx, db: Db, id: []const u8) !void {
     if (session.len == 0) return;
 
     // Antigravity has no --session-id flag, so adopt the placeholder row that `aim` created for this tmux session.
+    for (try db.list(ctx.arena)) |row| {
+        if (!std.mem.eql(u8, row.tmux, session) or std.mem.eql(u8, row.id, id)) continue;
+        if (row.status == .starting and row.prompt.len == 0 and !row.registered) {
+            try db.takeOver(id, row.id, false);
+            try db.exec("UPDATE agents SET created=o.created FROM agents o WHERE agents.id=?1 AND o.id=?2", .{ id, row.id });
+            try db.remove(row.id);
+        }
+    }
+    try db.exec("UPDATE agents SET tmux='', pane='' WHERE tmux=?1 AND id<>?2", .{ session, id });
+}
+
+/// Records which process and tmux pane a Jcode session runs in.
+fn locateJcode(ctx: Ctx, db: Db, id: []const u8) !void {
+    const panes = tmux.panes(ctx, ctx.arena);
+    var pid: i64 = 0;
+    var start: i64 = 0;
+    var session: []const u8 = "";
+    var pane: []const u8 = "";
+
+    if (try conversation.jcodeClients(ctx, ctx.arena, id)) |clients| {
+        // A client in tmux comes first, so that the agent can be shown there.
+        for ([_]bool{ true, false }) |want_tmux| {
+            for (clients) |client| {
+                const p = util.proc(ctx, ctx.arena, client) orelse continue;
+                var cur = client;
+                var found_session: []const u8 = "";
+                var found_pane: []const u8 = "";
+                while (util.proc(ctx, ctx.arena, cur)) |q| {
+                    for (panes) |tp| {
+                        if (!tp.dead and tp.pid == cur) {
+                            found_session = tp.session;
+                            found_pane = tp.id;
+                            break;
+                        }
+                    }
+                    if (found_session.len > 0) break;
+                    if (q.ppid <= 1 or q.ppid == cur) break;
+                    cur = q.ppid;
+                }
+                if (want_tmux and found_session.len == 0) continue;
+                if (pid == 0) {
+                    pid = client;
+                    start = p.start;
+                }
+                if (found_session.len > 0) {
+                    pid = client;
+                    start = p.start;
+                    session = found_session;
+                    pane = found_pane;
+                    break;
+                }
+            }
+            if (session.len > 0) break;
+        }
+    }
+
+    try db.exec("UPDATE agents SET pid=?2, pid_start=?3, tmux=?4, pane=?5, job='' WHERE id=?1", .{ id, pid, start, session, pane });
+    if (session.len == 0) return;
+
+    // Jcode has no --session-id flag, so adopt the placeholder row that `aim` created for this tmux session.
     for (try db.list(ctx.arena)) |row| {
         if (!std.mem.eql(u8, row.tmux, session) or std.mem.eql(u8, row.id, id)) continue;
         if (row.status == .starting and row.prompt.len == 0 and !row.registered) {

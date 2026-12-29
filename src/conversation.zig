@@ -1,4 +1,4 @@
-//! Finds conversations of Claude Code and Antigravity that never reported to aim, for example from before hooks were installed.
+//! Finds conversations of Claude Code, Antigravity and Jcode that never reported to aim, for example from before hooks were installed.
 //!
 //! The files read here are not a documented interface. When they look different, the conversation counts as missing.
 const std = @import("std");
@@ -26,6 +26,14 @@ pub fn import(ctx: Ctx, arena: Allocator, db: Db, id: []const u8) !bool {
     try db.ensure(id, c.folder, c.kind, c.updated);
     try db.exec("UPDATE agents SET title=?2, prompt=?3, status='ended' WHERE id=?1", .{ id, c.title, c.prompt });
 
+    if (c.kind == .jcode) {
+        if (try jcodeClients(ctx, arena, id)) |clients| for (clients) |pid| {
+            const p = util.proc(ctx, arena, pid) orelse continue;
+            try db.exec("UPDATE agents SET pid=?2, pid_start=?3, status='idle' WHERE id=?1", .{ id, pid, p.start });
+            break;
+        };
+        return true;
+    }
     if (c.kind != .claude) return true;
     const run = try running(ctx, arena, id) orelse return true;
     const start = (util.proc(ctx, arena, run.pid) orelse return true).start;
@@ -36,7 +44,91 @@ pub fn import(ctx: Ctx, arena: Allocator, db: Db, id: []const u8) !bool {
 
 /// Null if it is not on this computer.
 pub fn find(ctx: Ctx, arena: Allocator, id: []const u8) !?Conversation {
-    return try findClaude(ctx, arena, id) orelse try findAgy(ctx, arena, id);
+    return try findClaude(ctx, arena, id) orelse try findAgy(ctx, arena, id) orelse try jcodeMeta(ctx, arena, id);
+}
+
+/// The title, start of the first prompt and folder of a Jcode session, from its file.
+pub fn jcodeMeta(ctx: Ctx, arena: Allocator, id: []const u8) !?Conversation {
+    // The ID becomes part of a path.
+    if (!util.jcodeSessionId(id)) return null;
+    const dir = ctx.jcodeDir(arena) catch return null;
+    const path = try std.fmt.allocPrint(arena, "{s}/sessions/{s}.json", .{ dir, id });
+    const data = std.Io.Dir.cwd().readFileAlloc(ctx.io, path, arena, .limited(16 << 20)) catch return null;
+    const stat = std.Io.Dir.cwd().statFile(ctx.io, path, .{}) catch return null;
+    const root = std.json.parseFromSliceLeaky(std.json.Value, arena, data, .{ .allocate = .alloc_always }) catch return null;
+    if (root != .object) return null;
+
+    const folder = jsonString(root, "working_dir");
+    var prompt: []const u8 = "";
+    if (root.object.get("messages")) |messages| if (messages == .array) {
+        for (messages.array.items) |message| {
+            if (!std.mem.eql(u8, jsonString(message, "role"), "user")) continue;
+            // Jcode adds context messages, which it marks as system.
+            if (std.mem.eql(u8, jsonString(message, "display_role"), "system")) continue;
+            if (message != .object) continue;
+            const content = message.object.get("content") orelse continue;
+            if (content != .array) continue;
+            for (content.array.items) |part| {
+                if (!std.mem.eql(u8, jsonString(part, "type"), "text")) continue;
+                const text = try stripReminders(arena, jsonString(part, "text"));
+                if (text.len > 0) {
+                    prompt = text;
+                    break;
+                }
+            }
+            if (prompt.len > 0) break;
+        }
+    };
+    var title = jsonString(root, "title");
+    if (title.len == 0) title = prompt;
+    return .{
+        .kind = .jcode,
+        .folder = if (folder.len > 0) folder else std.process.currentPathAlloc(ctx.io, arena) catch return null,
+        .title = try util.clean(arena, title, 120),
+        .prompt = try util.clean(arena, prompt, 2000),
+        .updated = stat.mtime.toSeconds(),
+    };
+}
+
+/// The processes whose Jcode client shows this session, if any.
+pub fn jcodeClients(ctx: Ctx, arena: Allocator, id: []const u8) !?[]const i64 {
+    const dir_path = std.fs.path.join(arena, &.{ ctx.jcodeDir(arena) catch return null, "client_sessions" }) catch return null;
+    var dir = std.Io.Dir.cwd().openDir(ctx.io, dir_path, .{ .iterate = true }) catch return null;
+    defer dir.close(ctx.io);
+    var out: std.ArrayList(i64) = .empty;
+    var it = dir.iterate();
+    while (try it.next(ctx.io)) |entry| {
+        const pid = std.fmt.parseInt(i64, entry.name, 10) catch continue;
+        const path = try std.fmt.allocPrint(arena, "{s}/{s}", .{ dir_path, entry.name });
+        const content = std.Io.Dir.cwd().readFileAlloc(ctx.io, path, arena, .limited(4096)) catch continue;
+        if (!std.mem.eql(u8, std.mem.trim(u8, content, " \t\r\n"), id)) continue;
+        const p = util.proc(ctx, arena, pid) orelse continue;
+        // Guards against a stale file whose PID now belongs to another program.
+        if (std.mem.indexOf(u8, p.comm, "jcode") == null) continue;
+        try out.append(arena, pid);
+    }
+    return if (out.items.len == 0) null else out.items;
+}
+
+fn jsonString(v: std.json.Value, key: []const u8) []const u8 {
+    if (v != .object) return "";
+    const field = v.object.get(key) orelse return "";
+    return if (field == .string) field.string else "";
+}
+
+fn stripReminders(arena: Allocator, text: []const u8) ![]const u8 {
+    const open = "<system-reminder>";
+    const close = "</system-reminder>";
+    var out: std.ArrayList(u8) = .empty;
+    var rest = text;
+    while (std.mem.indexOf(u8, rest, open)) |start| {
+        try out.appendSlice(arena, rest[0..start]);
+        const after = rest[start..];
+        const end = std.mem.indexOf(u8, after, close) orelse break;
+        rest = after[end + close.len ..];
+    }
+    try out.appendSlice(arena, rest);
+    return std.mem.trim(u8, out.items, " \t\r\n");
 }
 
 fn findClaude(ctx: Ctx, arena: Allocator, id: []const u8) !?Conversation {
@@ -225,4 +317,36 @@ test "import finds the folder, title and process of a conversation" {
 
     try testing.expect(!try import(ctx, arena, db, missing));
     try testing.expectEqual(null, try db.get(arena, missing));
+}
+
+test "jcodeMeta reads folder, title and the first real prompt from a session" {
+    const testing = std.testing;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = testing.io;
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = path_buf[0..try tmp.dir.realPath(io, &path_buf)];
+
+    var env: std.process.Environ.Map = .init(arena);
+    try env.put("HOME", root);
+    try env.put("JCODE_HOME", root);
+    const ctx: Ctx = .{ .io = io, .gpa = testing.allocator, .arena = arena, .env = &env, .data_dir = root };
+
+    const id = "session_t-rex_1798558184615_0099b58adf8b6de6";
+    try tmp.dir.createDirPath(io, "sessions");
+    try tmp.dir.writeFile(io, .{ .sub_path = "sessions/" ++ id ++ ".json", .data =
+        \\{"id":"session_t-rex_1798558184615_0099b58adf8b6de6","title":"add support for jcode",
+        \\"working_dir":"/Users/me/shop","messages":[
+        \\{"role":"user","display_role":"system","content":[{"type":"text","text":"<system-reminder>context</system-reminder>"}]},
+        \\{"role":"user","content":[{"type":"text","text":"<system-reminder>more</system-reminder>add support for jcode"}]}
+        \\]}
+    });
+    const meta = (try jcodeMeta(ctx, arena, id)).?;
+    try testing.expectEqual(db_mod.Kind.jcode, meta.kind);
+    try testing.expectEqualStrings("/Users/me/shop", meta.folder);
+    try testing.expectEqualStrings("add support for jcode", meta.title);
+    try testing.expectEqualStrings("add support for jcode", meta.prompt);
 }

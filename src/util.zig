@@ -40,6 +40,11 @@ pub const Ctx = struct {
         if (ctx.env.get("AGY_CLI_DIR")) |d| if (d.len > 0) return d;
         return std.fs.path.join(arena, &.{ try ctx.home(), ".gemini", "antigravity-cli" });
     }
+
+    pub fn jcodeDir(ctx: Ctx, arena: std.mem.Allocator) ![]const u8 {
+        if (ctx.env.get("JCODE_HOME")) |d| if (d.len > 0) return d;
+        return std.fs.path.join(arena, &.{ try ctx.home(), ".jcode" });
+    }
 };
 
 pub fn dataDir(arena: std.mem.Allocator, env: *std.process.Environ.Map) ![]const u8 {
@@ -89,6 +94,14 @@ pub fn sessionId(s: []const u8) ?[36]u8 {
     };
     var id: [36]u8 = undefined;
     return std.ascii.lowerString(&id, s)[0..36].*;
+}
+
+/// Whether this looks like a jcode session ID, which becomes part of a path.
+pub fn jcodeSessionId(s: []const u8) bool {
+    if (!std.mem.startsWith(u8, s, "session_")) return false;
+    if (s.len < "session_x_x_x".len or s.len > 128) return false;
+    for (s) |c| if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_') return false;
+    return true;
 }
 
 pub const Proc = struct { comm: []const u8, ppid: i64, session: i64, start: i64 };

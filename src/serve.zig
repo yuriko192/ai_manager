@@ -333,7 +333,7 @@ fn pairDevice(ctx: Ctx, arena: std.mem.Allocator, input: PairInput) !Reply {
 const FolderInput = struct {
     /// An absolute path. It may start with `~`.
     folder: []const u8,
-    /// Agent program to start: "claude" (default) or "agy".
+    /// Agent program to start: "claude" (default), "agy" or "jcode".
     program: []const u8 = "",
 };
 
@@ -421,7 +421,7 @@ fn forkAgent(ctx: Ctx, arena: std.mem.Allocator, id: []const u8) !Reply {
     const db = try Db.open(try util.dbPath(arena, ctx.data_dir));
     defer db.close();
     const a = try find(ctx, db, arena, id) orelse return no_agent;
-    if (a.kind == .agy) return failure(.conflict, "cannot copy");
+    if (a.kind == .agy or a.kind == .jcode) return failure(.conflict, "cannot copy");
     switch (try lifecycle.start(ctx, arena, db, .{ .forked = a })) {
         .ok => |started| return .{ .body = try std.json.Stringify.valueAlloc(arena, .{ .id = started.id }, .{}) },
         .failed => |why| {
@@ -515,7 +515,7 @@ fn agentsJson(ctx: Ctx, arena: std.mem.Allocator) ![]const u8 {
             .controllable = controllable,
             .open_with = if (controllable)
                 .none
-            else if (in_background or a.status == .ended)
+            else if (in_background or a.status == .ended or a.kind == .jcode)
                 .@"resume"
             else if (a.kind == .claude)
                 .fork
