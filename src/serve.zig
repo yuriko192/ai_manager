@@ -6,6 +6,7 @@ const lifecycle = @import("lifecycle.zig");
 const pair = @import("pair.zig");
 const remote = @import("remote.zig");
 const signature = @import("signature.zig");
+const tailscale = @import("tailscale.zig");
 const tls = @import("tls.zig");
 const ui = @import("ui.zig");
 const util = @import("util.zig");
@@ -94,7 +95,7 @@ pub fn run(ctx: Ctx, args: []const [:0]const u8) !void {
                 continue;
             },
         };
-        connections.concurrent(ctx.io, handle, .{ ctx, secure, stream }) catch stream.close(ctx.io);
+        connections.concurrent(ctx.io, handle, .{ ctx, secure, stream, address.getPort() }) catch stream.close(ctx.io);
     }
 }
 
@@ -133,19 +134,19 @@ fn usage(ctx: Ctx, msg: []const u8) !void {
     std.process.exit(2);
 }
 
-fn handle(ctx: Ctx, secure: tls.Server, stream: std.Io.net.Stream) std.Io.Cancelable!void {
+fn handle(ctx: Ctx, secure: tls.Server, stream: std.Io.net.Stream, port: u16) std.Io.Cancelable!void {
     defer stream.close(ctx.io);
     const Done = union(enum) { answered: void, too_slow: std.Io.Cancelable!void };
     var buf: [2]Done = undefined;
     var first: std.Io.Select(Done) = .init(ctx.io, &buf);
     defer first.cancelDiscard();
     first.concurrent(.too_slow, std.Io.sleep, .{ ctx.io, time_limit, .awake }) catch return;
-    first.concurrent(.answered, answer, .{ ctx, secure, stream }) catch return;
+    first.concurrent(.answered, answer, .{ ctx, secure, stream, port }) catch return;
     _ = try first.await();
 }
 
 /// Errors only end this connection. The client may be gone, not trust the key, or not speak TLS or HTTP.
-fn answer(ctx: Ctx, secure: tls.Server, stream: std.Io.net.Stream) void {
+fn answer(ctx: Ctx, secure: tls.Server, stream: std.Io.net.Stream, port: u16) void {
     var socket_in: [8192]u8 = undefined;
     var socket_out: [8192]u8 = undefined;
     var reader = stream.reader(ctx.io, &socket_in);
@@ -161,7 +162,7 @@ fn answer(ctx: Ctx, secure: tls.Server, stream: std.Io.net.Stream) void {
 
     var arena: std.heap.ArenaAllocator = .init(ctx.gpa);
     defer arena.deinit();
-    const reply = respond(ctx, arena.allocator(), &request, stream.socket.address) catch |err| blk: {
+    const reply = respond(ctx, arena.allocator(), &request, stream.socket.address, port) catch |err| blk: {
         std.log.err("cannot answer {s}", .{@errorName(err)});
         break :blk failure(.internal_server_error, "internal error");
     };
@@ -181,7 +182,7 @@ fn failure(status: std.http.Status, comptime message: []const u8) Reply {
     return .{ .status = status, .body = "{\"error\":\"" ++ message ++ "\"}" };
 }
 
-fn respond(ctx: Ctx, arena: std.mem.Allocator, request: *std.http.Server.Request, from: IpAddress) !Reply {
+fn respond(ctx: Ctx, arena: std.mem.Allocator, request: *std.http.Server.Request, from: IpAddress, port: u16) !Reply {
     // Reading the body reuses the memory of the head, so copy what is needed from it.
     const path_and_query = try arena.dupe(u8, request.head.target);
     const path = std.mem.sliceTo(path_and_query, '?');
@@ -219,7 +220,7 @@ fn respond(ctx: Ctx, arena: std.mem.Allocator, request: *std.http.Server.Request
     }
     const reads = method == .GET or method == .HEAD;
     if (std.mem.eql(u8, path, "/api/agents")) {
-        if (reads) return .{ .body = try agentsJson(ctx, arena) };
+        if (reads) return .{ .body = try agentsJson(ctx, arena, port) };
         if (method != .POST) return failure(.method_not_allowed, "only GET and POST are allowed");
         const input = parseInput(FolderInput, arena, body) orelse return bad_input;
         return startAgent(ctx, arena, input);
@@ -490,7 +491,7 @@ fn find(ctx: Ctx, db: Db, arena: std.mem.Allocator, id: []const u8) !?Agent {
     return null;
 }
 
-fn agentsJson(ctx: Ctx, arena: std.mem.Allocator) ![]const u8 {
+fn agentsJson(ctx: Ctx, arena: std.mem.Allocator, port: u16) ![]const u8 {
     // Each request opens the database again, because connections run at the same time.
     const db = try Db.open(try util.dbPath(arena, ctx.data_dir));
     defer db.close();
@@ -525,7 +526,9 @@ fn agentsJson(ctx: Ctx, arena: std.mem.Allocator) ![]const u8 {
             .updated = a.updated,
         });
     }
-    return std.json.Stringify.valueAlloc(arena, .{ .agents = out.items }, .{});
+    const alternate = if (tailscale.address(port)) |a| try std.fmt.allocPrint(arena, "{f}", .{a}) else "";
+    const hostname = util.hostName(arena) orelse "";
+    return std.json.Stringify.valueAlloc(arena, .{ .agents = out.items, .alternate = alternate, .hostname = hostname }, .{});
 }
 
 /// Writes the home folder as `~`.

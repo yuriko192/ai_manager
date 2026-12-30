@@ -4,6 +4,7 @@ const daemon = @import("daemon.zig");
 const qr = @import("qr.zig");
 const serve = @import("serve.zig");
 const signature = @import("signature.zig");
+const tailscale = @import("tailscale.zig");
 const tls = @import("tls.zig");
 const util = @import("util.zig");
 const Ctx = util.Ctx;
@@ -38,7 +39,7 @@ fn pair(ctx: Ctx, db: Db, args: []const [:0]const u8) !bool {
         return false;
     }
 
-    const server = try findServer(ctx, host, port) orelse return false;
+    const endpoints = try findServer(ctx, host, port) orelse return false;
     try removeOldPairings(ctx, db);
     try hideDatabase(ctx);
     var bytes: [16]u8 = undefined;
@@ -55,7 +56,7 @@ fn pair(ctx: Ctx, db: Db, args: []const [:0]const u8) !bool {
     const scanned = scan: {
         const screen = try CodeScreen.open(ctx);
         defer screen.close(ctx);
-        try showCode(ctx, server, code);
+        try showCode(ctx, endpoints, code);
         break :scan try waitForDevice(ctx, db, &code_hash, expires);
     };
     const id = scanned orelse {
@@ -81,9 +82,16 @@ fn usage(ctx: Ctx, msg: []const u8) !bool {
     return false;
 }
 
+const Endpoints = struct {
+    /// Tried first. The local network address when the computer has one that answers.
+    primary: []const u8,
+    /// The Tailscale address, when Tailscale is connected and the server answers there too.
+    tailscale: ?[]const u8,
+};
+
 /// Where other devices reach the server, such as `192.168.0.2:6969`. Starts the server if needed. Null after telling
 /// the user what is wrong.
-fn findServer(ctx: Ctx, wanted_host: ?[]const u8, wanted_port: ?[]const u8) !?[]const u8 {
+fn findServer(ctx: Ctx, wanted_host: ?[]const u8, wanted_port: ?[]const u8) !?Endpoints {
     const service = try daemon.endpoint(ctx);
     const port = wanted_port orelse if (service) |s| s.port else serve.default_port;
     const here = serve.parseAddress("127.0.0.1", port) catch {
@@ -105,18 +113,35 @@ fn findServer(ctx: Ctx, wanted_host: ?[]const u8, wanted_port: ?[]const u8) !?[]
             _ = try usage(ctx, "the host must be a name or an IP address");
             return null;
         }
-        return try hostAndPort(ctx, host, port);
+        return .{ .primary = try hostAndPort(ctx, host, port), .tailscale = null };
     }
-    const address = lanAddress(ctx, here.getPort()) orelse {
-        try ctx.print("This computer has no network address. Connect it, or give one with --host.\n", .{});
-        return null;
-    };
-    if (serve.isAnswering(ctx, address)) return try std.fmt.allocPrint(ctx.arena, "{f}", .{address});
+    const port_number = here.getPort();
+    const lan = lanAddress(ctx, port_number);
+    const ts = tailscale.address(port_number);
+    var primary: ?[]const u8 = null;
+    var extra: ?[]const u8 = null;
+    if (lan) |a| {
+        if (serve.isAnswering(ctx, a)) primary = try std.fmt.allocPrint(ctx.arena, "{f}", .{a});
+    }
+    if (ts) |a| {
+        if (serve.isAnswering(ctx, a)) {
+            const text = try std.fmt.allocPrint(ctx.arena, "{f}", .{a});
+            if (primary) |p| {
+                if (!std.mem.eql(u8, p, text)) extra = text;
+            } else primary = text;
+        }
+    }
+    if (primary) |p| return .{ .primary = p, .tailscale = extra };
     if (serve.isAnswering(ctx, here)) {
         try ctx.print("The server only listens on this computer, so other devices cannot reach it. Run `make install` without a HOST in the folder of aim.\n", .{});
-    } else {
-        try ctx.print("No server answers at https://{f}. If it uses another address, give it with --host and --port.\n", .{address});
+        return null;
     }
+    if (lan orelse ts) |address| {
+        try ctx.print("No server answers at https://{f}. If it uses another address, give it with --host and --port.\n", .{address});
+    } else {
+        try ctx.print("This computer has no network address. Connect it, or give one with --host.\n", .{});
+    }
+    if (ts != null) try ctx.print("Tailscale is connected, but the server does not answer there. Allow TCP port {s} on this computer.\n", .{port});
     return null;
 }
 
@@ -203,10 +228,27 @@ const CodeScreen = struct {
     }
 };
 
-fn showCode(ctx: Ctx, server: []const u8, code: []const u8) !void {
+fn pairLink(arena: std.mem.Allocator, endpoints: Endpoints, key: []const u8, code: []const u8, hostname: ?[]const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(arena, "aim://pair?server=");
+    try out.appendSlice(arena, endpoints.primary);
+    if (endpoints.tailscale) |extra| {
+        try out.appendSlice(arena, "&tailscale=");
+        try out.appendSlice(arena, extra);
+    }
+    if (hostname) |name| {
+        try out.appendSlice(arena, "&hostname=");
+        try out.appendSlice(arena, name);
+    }
+    try out.print(arena, "&key={s}&code={s}", .{ key, code });
+    return out.items;
+}
+
+fn showCode(ctx: Ctx, endpoints: Endpoints, code: []const u8) !void {
     const print = try tls.fingerprint(ctx);
     var key_buf: [base64.calcSize(print.len)]u8 = undefined;
-    const link = try std.fmt.allocPrint(ctx.arena, "aim://pair?server={s}&key={s}&code={s}", .{ server, base64.encode(&key_buf, &print), code });
+    const hostname = util.hostName(ctx.arena);
+    const link = try pairLink(ctx.arena, endpoints, base64.encode(&key_buf, &print), code, if (hostname) |name| if (isHost(name)) name else null else null);
     const drawing = try qr.draw(ctx.arena, link);
     try ctx.print("{s}\n", .{drawing.text});
     if (terminalSize()) |size| {
@@ -215,6 +257,7 @@ fn showCode(ctx: Ctx, server: []const u8, code: []const u8) !void {
             try ctx.print("This window is too small for the code. Make it at least {d} by {d} and run `aim pair` again, or use the link.\n", .{ drawing.columns, drawing.rows + 6 });
     }
     try ctx.print("Scan this in the app, or paste this link there:\n{s}\nIt works once, for {d} minutes, while this command runs. Anyone who sees it can ask to pair.", .{ link, time_limit / 60 });
+    if (endpoints.tailscale != null) try ctx.print("\nThe link works on the local network and over Tailscale.", .{});
 }
 
 fn terminalSize() ?std.posix.winsize {
@@ -276,6 +319,20 @@ pub fn printDevices(ctx: Ctx, db: Db) !void {
         try ctx.print("{d}  {s}  since {d}-{d:0>2}-{d:0>2}\n", .{ device.id, device.name, day.year, month.month.numeric(), month.day_index + 1 });
     }
     if (!found) try ctx.print("No paired devices. Add one with `aim pair`.\n", .{});
+}
+
+test "pair link has the tailscale address and hostname when present" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try std.testing.expectEqualStrings(
+        "aim://pair?server=192.168.0.2:6969&tailscale=100.64.0.2:6969&hostname=my-mac&key=k&code=c",
+        try pairLink(arena, .{ .primary = "192.168.0.2:6969", .tailscale = "100.64.0.2:6969" }, "k", "c", "my-mac"),
+    );
+    try std.testing.expectEqualStrings(
+        "aim://pair?server=192.168.0.2:6969&key=k&code=c",
+        try pairLink(arena, .{ .primary = "192.168.0.2:6969", .tailscale = null }, "k", "c", null),
+    );
 }
 
 pub fn unpair(ctx: Ctx, db: Db, args: []const [:0]const u8) !void {

@@ -280,13 +280,15 @@ The code works once, for 5 minutes, and only while `aim pair` runs. Do not show 
 
 `aim devices` lists the paired devices with their numbers. `aim unpair <number>` locks one out from its next request, for example after you lose it.
 
-The QR code contains the IP address of the computer. If that changes, pair again, or use `aim pair --host my-pc.local` to put a name in the code instead.
+The QR code contains the address of the computer in the local network, followed by its Tailscale address when Tailscale is connected and the server answers there. If the local network address changes, pair again, or use `aim pair --host my-pc.local` to put a name in the code instead.
+
+The app tries the local network address first, then Tailscale. A computer that is paired stays paired when it switches between them: requests use whichever address answers, and the app remembers it in the background.
 
 If you used a version with `aim secret`, pair your devices again. The old secret does not work any more, so you can delete `~/.local/share/aim/secret`.
 
 ### Write an app for it
 
-**The link.** The QR code contains `aim://pair?server=<host:port>&key=<fingerprint>&code=<code>`. The fingerprint is the SHA-256 hash of the server's public key (its `SubjectPublicKeyInfo`), in base64url without padding.
+**The link.** The QR code contains `aim://pair?server=<host:port>&key=<fingerprint>&code=<code>&hostname=<hostname>`. The fingerprint is the SHA-256 hash of the server's public key (its `SubjectPublicKeyInfo`), in base64url without padding. When Tailscale is connected on the computer, the link also has `tailscale=<host:port>`, which is the computer's Tailscale address (100.64.0.0/10). An app should try `server` first and `tailscale` when nothing answers there. The key and the link are the same for both addresses, so a device that is paired over one address needs no new pairing over the other. `hostname` is the computer's hostname, to show as the default name of the computer when the user has not chosen one.
 
 **The connection.** The server only speaks HTTPS, with TLS 1.2 or newer and a certificate that it signed itself. On **every** connection, compare the public key in the certificate with the fingerprint, and send nothing if they differ. Ignore the name and dates in the certificate. An app that skips this check is open to anyone in the network.
 
@@ -326,7 +328,7 @@ Status 401 means `wrong time` or `not a paired device`. The second one also appe
 This returns the agents, newest first:
 
 ```json
-{"agents":[{"id":"…","title":"Fix login timeout","group":"login","summary":"Token expiry check is wrong","status":"working","shell":true,"program":"Claude Code","resume_command":"claude --resume …","folder":"~/shop","controllable":true,"open_with":"none","created":1798020000,"updated":1798020600}]}
+{"agents":[{"id":"…","title":"Fix login timeout","group":"login","summary":"Token expiry check is wrong","status":"working","shell":true,"program":"Claude Code","resume_command":"claude --resume …","folder":"~/shop","controllable":true,"open_with":"none","created":1798020000,"updated":1798020600}],"alternate":"100.x.y.z:6969","hostname":"Ivan-Wijaya.local"}
 ```
 
 - `status` is `starting`, `working`, `needs_input`, `idle` or `ended`.
@@ -336,6 +338,8 @@ This returns the agents, newest first:
 - `controllable` is true for an agent in tmux. The screen and input addresses only work for those.
 - `created` and `updated` are in seconds since 1970.
 - `title` is empty for an agent that did not register, because its title is the start of its prompt. This list never contains prompts.
+- `alternate` is the Tailscale address of the computer (`100.64.0.0/10`), or empty when Tailscale is not connected. An app that already knows the computer keeps it as a fallback address, so it can switch to Tailscale without pairing again.
+- `hostname` is the hostname of the computer, such as `Ivan-Wijaya.local`. An app can show it as the default name of the computer.
 
 ### `POST /api/agents`
 

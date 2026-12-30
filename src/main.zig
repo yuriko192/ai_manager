@@ -165,5 +165,7 @@ fn open(init: std.process.Init) !struct { util.Ctx, Db } {
 test {
     _ = @import("conversation.zig");
     _ = @import("folders.zig");
+    _ = @import("pair.zig");
     _ = @import("regex.zig");
+    _ = @import("tailscale.zig");
 }

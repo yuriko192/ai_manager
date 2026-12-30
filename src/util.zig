@@ -52,6 +52,14 @@ pub const Ctx = struct {
     }
 };
 
+/// The name of this computer, such as `Ivan-Wijaya.local`.
+pub fn hostName(arena: std.mem.Allocator) ?[]const u8 {
+    var buf: [std.posix.HOST_NAME_MAX]u8 = undefined;
+    const raw = std.posix.gethostname(&buf) catch return null;
+    const name = clean(arena, raw, 64) catch return null;
+    return if (name.len == 0) null else name;
+}
+
 pub fn dataDir(arena: std.mem.Allocator, env: *std.process.Environ.Map) ![]const u8 {
     if (env.get("AIM_DATA_DIR")) |d| if (d.len > 0) return d;
     if (env.get("XDG_DATA_HOME")) |d| if (d.len > 0) return std.fs.path.join(arena, &.{ d, "aim" });
